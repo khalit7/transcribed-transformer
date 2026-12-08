@@ -1,0 +1,43 @@
+# Adaptation stage for E5-merged-attention with the 1b encoder in front of the Gemma 3 270M decoder
+# (experiments/2026-11-16-e5-merged-attention-mm/, pre-registered before it runs): the T5Gemma 2 1b text encoder read by
+# Gemma 3 270M through merged attention (src/train/merged.py). One stitch on the encoder output (1152 -> 640), fitted.
+# Everything else is the 270M pilot's fitted adaptation stage
+# (configs/adapt/continuation-corpora-e5-merged-attention-fitted-t5gemma2-270m-enc-gemma3-270m.yaml) with the 1b encoder:
+# the same outside-text sample, cuts, budget and recipe. DDP at 16k micro-batches, as the 1b-encoder arms in front of the
+# 270M decoder ran here. SDPA (the merged mask). Not in the v2 grid's order.
+experiment: e5-merged-attention
+name: adapt-continuation-corpora-e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-270m
+seed: 0
+data:
+  variants: [labelled]
+  max_seq_len: 16384
+model:
+  base: google/gemma-3-270m                  # the decoder, E1's
+  encoder_base: google/t5gemma-2-1b-1b   # the encoder donor
+  stitch: checkpoints/stitch/1b-to-gemma3-270m-layermean-v2.pt   # ridge fit onto Gemma 3's layer inputs averaged over layers (fit_stitch.py --target-layer-mean)
+  arch: merged
+  attn: sdpa
+  gradient_checkpointing: true
+adapt:
+  objective: seq2seq
+  max_target: 2048
+  cut: [0.25, 0.75]
+  corpora:   # the E1++/E2++ outside-text sample, as every other stage; labelled calls excluded
+    - {path: data/interim/callcenteren/train.jsonl, docs: 88933, val_docs: 100}
+    - {path: data/interim/sporc/train.jsonl, docs: 35000, val_docs: 40}
+    - {path: data/interim/meetingbank/train.jsonl, docs: 1218, val_docs: 10}
+    - {path: data/interim/courtlistener/train.jsonl, docs: 6400, val_docs: 10}
+optim:
+  lr: 1.0e-5
+  lr_mult: {stitch: 10}
+  warmup_steps: 50
+  weight_decay: 0.1
+  optimizer: adamw8bit
+epochs: 1
+batch_sequences: 32
+micro_tokens: 16384
+val_every: 500
+checkpoint_minutes: 30
+keep_checkpoints: 1
+wandb_project: tt-pretrain
+tags: [adapt, continuation, corpora, merged-attention, stitch-fitted, google/gemma-3-270m, enc-google/t5gemma-2-1b-1b]

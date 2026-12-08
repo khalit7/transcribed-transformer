@@ -13,7 +13,9 @@ Or, for E5-merged-attention (`--target-layer-mean`), onto a decoder-only model's
 state (the output of each layer's input norm, what its key and value projections read) that the decoder-only model computes
 when it reads the prompt as tokens, averaged over its layers. One map serves every layer (as the encoder output serves
 every T5Gemma 2 decoder layer), and least squares onto the average is the single map closest to every layer's input at
-once; the held-out explained variance is reported on the average and on each layer:
+once; the held-out explained variance is reported on the average and on each layer, with two diagnostics: the best
+single rescaling of the map's output for each layer (and the explained variance at it), and, when the widths match, the
+identity map (no stitch) scored the same way, raw and at its best rescaling:
 
     uv run python -m src.train.fit_stitch --source google/t5gemma-2-270m-270m --target google/gemma-3-270m \
         --target-layer-mean --train data/labelled_data_v2/train.jsonl --one-per-transcript --max-len 16384 \
@@ -30,6 +32,7 @@ the decoder's starting point only; it trains with the rest afterwards.
 
 import argparse
 import json
+import math
 import random
 import time
 from pathlib import Path
@@ -79,31 +82,104 @@ class LayerTargets(torch.nn.Module):
 
 class StreamedVariance:
     """Held-out explained variance per target without keeping the rows: residual and total sums of squares (the total
-    from Σy and Σy², per dimension), accumulated in float64."""
+    from Σy and Σy², per dimension), accumulated in float64. Also the cross sums Σ<p, y> and Σ<p, p> of each prediction p
+    with its target, which give the single scalar s that best rescales the prediction onto that target (`scaled`)."""
 
     def __init__(self, n: int):
         self.res = [0.0] * n
         self.sy: list[torch.Tensor | None] = [None] * n
         self.syy: list[torch.Tensor | None] = [None] * n
+        self.yp = [0.0] * n
+        self.pp = [0.0] * n
         self.rows = 0
 
-    def add(self, x: torch.Tensor, ys: list[torch.Tensor], w: torch.Tensor, b: torch.Tensor) -> None:
+    def add(self, x: torch.Tensor, ys: list[torch.Tensor], w: list[torch.Tensor], b: list[torch.Tensor]) -> None:
         x = x.double()
         for i, y in enumerate(ys):
             y = y.double()
             pred = x @ w[i].to(x.device, x.dtype).T + b[i].to(x.device, x.dtype)
             self.res[i] += float((y - pred).pow(2).sum())
+            self.yp[i] += float((y * pred).sum())
+            self.pp[i] += float(pred.pow(2).sum())
             sy, syy = y.sum(0), y.pow(2).sum(0)
             self.sy[i] = sy if self.sy[i] is None else self.sy[i] + sy
             self.syy[i] = syy if self.syy[i] is None else self.syy[i] + syy
         self.rows += x.shape[0]
 
+    def _tot(self, i: int) -> float:
+        return float((self.syy[i] - self.sy[i].pow(2) / self.rows).sum())  # type: ignore[union-attr,operator]
+
     def explained(self) -> list[float]:
+        return [1.0 - res / self._tot(i) for i, res in enumerate(self.res)]
+
+    def scaled(self) -> list[tuple[float, float]]:
+        """Per target, (s, explained variance of s * prediction): s = Σ<p, y> / Σ<p, p> minimises Σ‖s p − y‖², whose
+        residual is then Σ‖y‖² − Σ<p, y>² / Σ<p, p>. s is a least-squares gain, not a size ratio: it is exactly
+        (‖y‖ / ‖p‖) times the uncentred cosine of p with y (over all rows), so a poorly aligned target pulls it towards 0 whatever the sizes
+        (`norm_ratio` gives the sizes alone). s is chosen on the same held-out rows it is scored on: one number per
+        target against hundreds of thousands of rows, so the optimism is negligible; the score is a diagnostic, not a
+        fitted map's."""
         out = []
-        for res, sy, syy in zip(self.res, self.sy, self.syy):
-            tot = float((syy - sy.pow(2) / self.rows).sum())  # type: ignore[union-attr]
-            out.append(1.0 - res / tot)
+        for i in range(len(self.res)):
+            yy = float(self.syy[i].sum())  # type: ignore[union-attr]
+            s = self.yp[i] / self.pp[i] if self.pp[i] > 0 else 0.0
+            res = yy - (self.yp[i] ** 2 / self.pp[i] if self.pp[i] > 0 else 0.0)
+            out.append((s, 1.0 - res / self._tot(i)))
         return out
+
+    def norm_ratio(self) -> list[float]:
+        """Per target, sqrt(Σ‖y‖² / Σ‖p‖²): how large the target is relative to the prediction, alignment aside. For
+        the layer-mean fit, a ratio r for layer l means values (which no norm rescales) reach that layer at about 1/r
+        of the size of the input it normally reads."""
+        return [(float(self.syy[i].sum()) / self.pp[i]) ** 0.5 if self.pp[i] > 0 else float("inf")  # type: ignore[union-attr]
+                for i in range(len(self.res))]
+
+
+def layer_mean_heldout(chunks, w: torch.Tensor, b: torch.Tensor) -> tuple[list[float], dict]:
+    """The held-out pass of the layer-mean fit. `chunks` yields (x [n, d_in], ys: one [n, d_out] tensor per layer).
+    Targets are the layer mean first, then every layer. Returns the map's explained variance per target and the
+    diagnostics: the map's best scalar gain and its explained variance at that gain, the size ratio of target to
+    prediction, and, only when the widths match, the identity map (no stitch) scored the same way."""
+    d_out, d_in = w.shape
+    sv: StreamedVariance | None = None
+    ident: StreamedVariance | None = None
+    eye = zero = None
+    if d_in == d_out:
+        eye, zero = torch.eye(d_in, dtype=w.dtype, device=w.device), torch.zeros(d_out, dtype=b.dtype, device=b.device)
+    for x, ys in chunks:
+        targets = [torch.stack(ys, 0).mean(0), *ys]
+        n_t = len(targets)
+        if sv is None:
+            sv = StreamedVariance(n_t)
+            ident = StreamedVariance(n_t) if eye is not None else None
+        sv.add(x, targets, [w] * n_t, [b] * n_t)
+        if ident is not None:
+            ident.add(x, targets, [eye] * n_t, [zero] * n_t)  # type: ignore[list-item]
+    assert sv is not None, "no held-out rows"
+    evs, sc, nr = sv.explained(), sv.scaled(), sv.norm_ratio()
+
+    def r4(v: float) -> float | None:  # None for a non-finite value, so the report stays strict JSON
+        return round(v, 4) if math.isfinite(v) else None
+
+    extra: dict = {
+        "best_scale_mean": r4(sc[0][0]), "best_scale_per_layer": [r4(g) for g, _ in sc[1:]],
+        "explained_variance_heldout_at_best_scale_mean": r4(sc[0][1]),
+        "explained_variance_heldout_at_best_scale_per_layer": [r4(e) for _, e in sc[1:]],
+        "norm_ratio_mean": r4(nr[0]), "norm_ratio_per_layer": [r4(v) for v in nr[1:]],
+        "identity_explained_variance_heldout": None, "identity_explained_variance_heldout_per_layer": None,
+        "identity_best_scale_mean": None, "identity_best_scale_per_layer": None,
+        "identity_explained_variance_heldout_at_best_scale_mean": None,
+        "identity_explained_variance_heldout_at_best_scale_per_layer": None,
+    }
+    if ident is not None:
+        iev, isc = ident.explained(), ident.scaled()
+        extra.update({
+            "identity_explained_variance_heldout": r4(iev[0]), "identity_explained_variance_heldout_per_layer": [r4(e) for e in iev[1:]],
+            "identity_best_scale_mean": r4(isc[0][0]), "identity_best_scale_per_layer": [r4(g) for g, _ in isc[1:]],
+            "identity_explained_variance_heldout_at_best_scale_mean": r4(isc[0][1]),
+            "identity_explained_variance_heldout_at_best_scale_per_layer": [r4(e) for _, e in isc[1:]],
+        })
+    return evs, extra
 
 
 class EmbeddingTarget(torch.nn.Module):
@@ -191,20 +267,25 @@ def main() -> None:
         for x, ys, nxt in batches(args.tokens, 0):
             moments.add(x, torch.stack(ys, 0).mean(0))
         w, b = moments.solve(args.ridge)
-        sv = StreamedVariance(tgt.n_layers + 1)
-        for x, ys, _ in batches(args.tokens // 10, nxt):
-            sv.add(x, [torch.stack(ys, 0).mean(0), *ys], [w] * (tgt.n_layers + 1), [b] * (tgt.n_layers + 1))
-        evs = sv.explained()
-        print(f"fit tokens {moments.n:,}, held-out {sv.rows:,}, {d_in} -> {d_out}, {time.time() - t0:.0f}s", flush=True)
+        rows = 0
+
+        def heldout():
+            nonlocal rows
+            for x, ys, _ in batches(args.tokens // 10, nxt):
+                rows += x.shape[0]
+                yield x, ys
+
+        evs, extra = layer_mean_heldout(heldout(), w, b)
+        print(f"fit tokens {moments.n:,}, held-out {rows:,}, {d_in} -> {d_out}, {time.time() - t0:.0f}s", flush=True)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         torch.save({"weight": w.float().cpu(), "bias": b.float().cpu(), "source": args.source, "target": args.target,
                     "target_layer_mean": True, "explained_variance_heldout": evs[0],
                     "explained_variance_heldout_per_layer": evs[1:], "fit_tokens": moments.n, "ridge": args.ridge,
-                    "train": str(args.train), "one_per_transcript": args.one_per_transcript}, args.out)
+                    "train": str(args.train), "one_per_transcript": args.one_per_transcript, **extra}, args.out)
         report = {"source": args.source, "target": args.target, "target_layer_mean": True, "d_in": d_in, "d_out": d_out,
-                  "layers": tgt.n_layers, "fit_tokens": moments.n, "heldout_tokens": sv.rows,
+                  "layers": tgt.n_layers, "fit_tokens": moments.n, "heldout_tokens": rows,
                   "explained_variance_heldout": round(evs[0], 4),
-                  "explained_variance_heldout_per_layer": [round(e, 4) for e in evs[1:]], "ridge": args.ridge,
+                  "explained_variance_heldout_per_layer": [round(e, 4) for e in evs[1:]], **extra, "ridge": args.ridge,
                   "train": str(args.train), "one_per_transcript": args.one_per_transcript, "max_len": args.max_len,
                   "seconds": round(time.time() - t0)}
         args.out.with_suffix(".json").write_text(json.dumps(report, indent=1))

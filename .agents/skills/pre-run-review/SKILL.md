@@ -1,6 +1,6 @@
 ---
 name: pre-run-review
-description: Mandatory two-model review gate before any expensive run. Use before launching any training, adaptation or multi-hour generation job (anything beyond a smoke), and whenever code under src/train, a config under configs/, a queue script or the evaluator has changed since the last approved state. Every changed line is reviewed read-only by Codex gpt-6-astra and by a Claude Opus agent, the findings are verified and fixed, and the tree hash is approved before the launcher will run. Exists because the DDP gradient-synchronisation bug of 2026-09-10 to 2026-09-28 ran for two weeks and 27 runs unreviewed.
+description: Mandatory two-model review gate before any expensive run. Use before launching any training, adaptation or multi-hour generation job (anything beyond a smoke), and whenever code under src/train, a config under configs/, a queue script or the evaluator has changed since the last approved state. The same two-reviewer round follows every other code, test or prompt-template change before it is used or committed (CLAUDE.md). Every changed line is reviewed read-only by two independent reviewers (Codex gpt-6-astra and a Claude Opus agent; two separately briefed Opus agents while Codex is unavailable, as since 2026-10-28), the findings are verified and fixed, and the tree hash is approved before the launcher will run. Exists because the DDP gradient-synchronisation bug of 2026-09-10 to 2026-09-28 ran for two weeks and 27 runs unreviewed.
 ---
 
 # Pre-run review: two models sign off every change before the expensive part
@@ -8,9 +8,10 @@ description: Mandatory two-model review gate before any expensive run. Use befor
 ## The rule
 
 No training stage, adaptation stage or benchmark generation starts on the GPUs until the exact state of the tree that
-will run has been reviewed by **both** Codex gpt-6-astra and a Claude Opus agent, independently and read-only, and
+will run has been reviewed by **both** Codex gpt-6-astra and a Claude Opus agent (two separately briefed Opus agents while
+Codex is unavailable; see the protocol), independently and read-only, and
 every finding either fixed or explicitly rejected in writing. Smokes (a few steps, `--smoke N`) are exempt; they are how
-the review's fixes are checked. The gate is mechanical: `scripts/gate.py` computes a hash over the code and configs of a run
+the review's fixes are checked. The gate is mechanical: `.claude/skills/pre-run-review/scripts/gate.py` computes a hash over the code and configs of a run
 (tracked and untracked files under `src/`, `configs/`, `tests/`, the prompt-template folders `data/labelled_data/prompts/` and `data/labelled_data_v2/prompts/`, `pyproject.toml`, `uv.lock`, and the queue script being
 launched; not the data files a run reads, the scratchpad helpers, the generation environment or `gate.py` itself) and refuses unless that hash is in `checkpoints/.reviews/approved.jsonl`. A queue script calls the gate before every launch, including the scoring step: the evaluator is imported only when scoring runs, hours after the generation launch passed its own check, so an unreviewed evaluator edit in between would otherwise score the run (added 2026-10-05 after an audit found the gap; queue 30 was checked clean against it). Queue scripts call the
 gate before every `torchrun` and every `generate` stage; a launch without it is a violation to record in `notes.md`.
@@ -77,5 +78,5 @@ the one that looked risky.
 
 ## Report template (notes.md §8)
 
-`- **<date>** — Pre-run review <hash8> (Codex gpt-6-astra <tokens>; Opus): <n> findings, <m> fixed (<list>), <k>
+`- **<date>** — Pre-run review <hash8> (<reviewer 1>; <reviewer 2>): <n> findings, <m> fixed (<list>), <k>
 rejected (<why>); approved; launching <queue/configs>.`

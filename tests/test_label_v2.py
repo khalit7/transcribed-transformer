@@ -118,7 +118,7 @@ def test_append_repairs_a_cut_line_beyond_one_block(tmp_path):
 
 def test_existing_survives_a_cut_character_and_skips_an_unfinished_line(tmp_path):
     out = tmp_path / "labels.jsonl"
-    out.write_bytes('{"id": "a::q1", "s": "café"}\n{"id": "b::q2"}'.encode() + b"\n" + '{"id": "c::q3", "s": "caf'.encode() + b"\xc3")
+    out.write_bytes('{"id": "a::q1", "s": "café"}\n{"id": "b::q2"}'.encode() + b"\n" + b'{"id": "c::q3", "s": "caf' + b"\xc3")
     assert label_episodes.existing(out) == {"a::q1", "b::q2"}
     out.write_text('{"id": "a::q1"}\n{"id": "b::q2"}')  # valid JSON but no newline: unfinished, the next append cuts it
     assert label_episodes.existing(out) == {"a::q1"}

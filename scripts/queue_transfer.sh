@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # The transfer-grid queue (experiments/2026-10-28-transfer-grid/): trains, generates and scores transfer runs in order, and
 # scores the existing compliance checkpoints zero-shot on the transfer benchmarks. Every GPU stage is preceded by the
-# review gate, which refuses unless the current tree (src/, configs/, tests/, pyproject.toml, uv.lock and this script)
-# is an approved hash; a stage that fails aborts the queue; nothing is scored unless every benchmark pair was generated
-# exactly once. Resumable: a run whose metrics.json exists is skipped.
+# review gate, which refuses unless the current tree (src/, configs/, tests/, the prompt folders, pyproject.toml,
+# uv.lock, this script and the config generator) is an approved hash; a stage that fails aborts the queue; nothing is scored unless every benchmark pair was generated
+# exactly once. Resumable: a run already scored and logged (its eval/benchmark/wandb.json exists) is skipped.
 #
-#   scripts/queue_transfer.sh run configs/transfer/ecthr/pilot-e1-gemma3-1b-pt-ecthr.yaml [more configs ...]
-#   scripts/queue_transfer.sh zeroshot ecthr scotus quality      # the nine compliance checkpoints on each benchmark
+#   scripts/queue_transfer.sh run configs/transfer/ecthr/e1-gemma3-1b-pt-ecthr.yaml [more configs ...]
+#   scripts/queue_transfer.sh zeroshot ecthr                     # the nine compliance checkpoints on the benchmark
 #
 # Generation renders the prompt the run trained on and cuts documents from the tail so prompt plus answer budget fit the
 # 16k cap: transfer-trained runs get 64 answer tokens (--truncate-to 16320; training kept prompts to 16384 minus the
@@ -26,10 +26,10 @@ MAX_TOKENS=64        # transfer-trained runs: targets are 14 to 17 tokens
 ZS_MAX_TOKENS=512    # the compliance checkpoints write an evidence list and a summary (p50 over 80 tokens); the compliance budget
 # expected benchmark build per dataset: records and unseen_q records (the ECtHR build is task A with Articles 8 and 10
 # held out; a rebuild with other arguments would silently change the cell, so the queue refuses to run on it)
-declare -A EXPECT_RECORDS=([ecthr]=10000 [scotus]=1400 [quality]=2086)
-declare -A EXPECT_UNSEEN=([ecthr]=2000 [scotus]=0 [quality]=2086)
-# the questions that make up the unseen cell ("*" = every question is unseen, as on QuALITY)
-declare -A EXPECT_UNSEEN_QIDS=([ecthr]="ecthr-a-10 ecthr-a-8" [scotus]="" [quality]="*")
+declare -A EXPECT_RECORDS=([ecthr]=10000)
+declare -A EXPECT_UNSEEN=([ecthr]=2000)
+# the questions that make up the unseen cell
+declare -A EXPECT_UNSEEN_QIDS=([ecthr]="ecthr-a-10 ecthr-a-8")
 # the compliance checkpoints the zero-shot stage scores (their training run directories)
 ARMS="e1-gemma3-270m e1-gemma3-1b-pt e1-gemma3-4b-pt e4-t5gemma2-270m-270m e4-t5gemma2-1b-1b e4mm-270m-enc-1b-dec e4mm-270m-enc-4b-dec e4mm-1b-enc-270m-dec e4mm-4b-enc-270m-dec"
 
@@ -61,6 +61,9 @@ gen_cmd() {  # $1 model_dir $2 arch $3 base $4 encoder_base $5 split $6 out $7 m
     esac
 }
 
+# a dataset the queue has no expected build for stops here with a line in the log, not as an unbound variable inside a stage
+known_dataset() { [[ -n "${EXPECT_RECORDS[$1]+x}" ]] || { log "no expected build for dataset $1; stopping"; exit 1; }; }
+
 # the split on disk is the build the record describes: record count, unseen count and which questions are unseen
 check_build() {  # $1 dataset $2 split
     uv run --no-sync python -c "
@@ -69,7 +72,7 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 unseen = sorted({r['question']['id'] for r in rows if r['cell'] == 'unseen_q'})
 n_unseen = sum(r['cell'] == 'unseen_q' for r in rows)
 want = sys.argv[4].split()
-qids_ok = True if want == ['*'] else unseen == sorted(want)
+qids_ok = unseen == sorted(want)
 print(f'{len(rows)} records, {n_unseen} unseen_q over {len(unseen)} questions (expected {sys.argv[2]}, {sys.argv[3]}, {want})')
 sys.exit(0 if (len(rows), n_unseen) == (int(sys.argv[2]), int(sys.argv[3])) and qids_ok else 1)" \
         "$2" "${EXPECT_RECORDS[$1]}" "${EXPECT_UNSEEN[$1]}" "${EXPECT_UNSEEN_QIDS[$1]}"
@@ -148,6 +151,7 @@ run() {  # $1 config
     read -r name arch base enc proj < <(cfg_fields "$cfg") || { log "cannot read config $cfg; stopping"; exit 1; }
     ds=$(basename "$(dirname "$cfg")")
     local split=data/labelled_data/$ds/benchmark.jsonl
+    known_dataset "$ds"
     stage "check build $ds" check_build "$ds" "$split"
     # scored and logged: the evaluator writes wandb.json only after the numbers reached the run
     if [[ -f checkpoints/$name/eval/benchmark/wandb.json ]]; then log "skip $name: already scored and logged"; return; fi
@@ -177,6 +181,7 @@ run() {  # $1 config
 zeroshot() {  # datasets...
     for ds in "$@"; do
         local split=data/labelled_data/$ds/benchmark.jsonl
+        known_dataset "$ds"
         stage "check build $ds" check_build "$ds" "$split"
         for arm in $ARMS; do
             local dir=checkpoints/$arm cfg

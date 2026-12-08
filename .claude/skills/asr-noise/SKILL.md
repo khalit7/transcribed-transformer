@@ -5,6 +5,8 @@ description: Fit or apply the ASR channel model that turns clean written text in
 
 # ASR channel model
 
+**Status (2026-12-08).** The transcribed-text question this served is out of scope. What exists is narrower than the plan below: the code is `src/channel/{fit,apply,gate}.py`; the fitted parameters are JSON files under `data/channel/` (fitted from AppTek audio transcribed with faster-whisper large-v3, one system; no YAML config and no wandb logging); the QC gate failed; and the only consumer is the messy transcript variant of labelled data v1 (`src/synthesis/cases.py`). `data/SYNTHSHEET.md` is the record. Read the rest of this file as the original design, and trust the code and the sheet where they differ.
+
 Much of the usable corpus is written text (complaint narratives, written dialogue) while the target distribution is disfluent ASR output. The channel model closes that gap cheaply: fit the error distribution once from paired data, then apply it to millions of clean documents without paying for TTS and ASR at corpus scale.
 
 This is a research contribution in its own right, not a preprocessing utility. Treat its validation seriously.

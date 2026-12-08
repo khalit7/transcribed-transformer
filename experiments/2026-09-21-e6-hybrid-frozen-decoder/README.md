@@ -22,11 +22,11 @@ Everything as the E6 decoder-only + encoder arm (`configs/e6/gemma3-1b-t5gemma2-
 
 ## Result
 
-TBD.
+None: the arm was built and never run.
 
 ## Verdict
 
-TBD.
+None. The design is out of scope since 2026-12-08.
 
 ## Follow-ups
 

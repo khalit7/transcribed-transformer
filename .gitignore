@@ -1,4 +1,4 @@
-# Data: ignore everything, keep only the sheets and the releasable benchmark
+# Data: ignore everything, keep only the sheets and the prompt templates
 data/**
 !data/
 !data/DATASHEET.md
@@ -70,3 +70,6 @@ venv/
 
 # vLLM evaluation environment
 /.venv-vllm/
+
+# Local-only material, never committed
+/presentation/

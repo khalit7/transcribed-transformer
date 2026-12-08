@@ -2,6 +2,8 @@
 
 How clean text becomes realistic ASR-style transcript text, and how that is quality-gated. The datasets themselves are recorded in [`DATASHEET.md`](DATASHEET.md) (a synthetic corpus gets a row there once it enters a training mixture; the recipe stays here); acquisition decisions live in [`SURVEYSHEET.md`](SURVEYSHEET.md).
 
+> **Status (2026-12-08).** The transcribed-text question this sheet served is out of scope, and nothing below marked queued, next or planned is being worked on. What exists: the channel fits of §3 (AppTek pairs transcribed with faster-whisper large-v3; the QC gate failed) and their one consumer, the messy transcript variant of labelled data v1 for Taskmaster and ACI-Bench (§7). Route B (TTS→ASR) was not built.
+
 ## 1. Why synthesise at all
 
 The distribution this project models is modern commercial ASR over conversational telephone speech. Real permissive examples of that are scarce (see the survey), while good permissive *written* dialogue and *human-verbatim* transcripts are plentiful. Two routes bridge the gap:

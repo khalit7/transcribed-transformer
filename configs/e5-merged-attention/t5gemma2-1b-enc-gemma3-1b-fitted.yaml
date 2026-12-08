@@ -1,0 +1,31 @@
+# E5-merged-attention 1b run, the fitted start: the fine-tune of the T5Gemma 2 1b text encoder read by Gemma 3 1B through
+# merged attention (src/train/merged.py), started from its adaptation-stage export
+# (configs/adapt/continuation-corpora-e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-1b.yaml), under the 270M pilot's
+# recipe (configs/e5-merged-attention/t5gemma2-270m-enc-gemma3-270m-fitted.yaml) with both models one size up. Source for
+# the v2 config (scripts/make_v2_configs.py merged-1b, configs/v2/); not run on its own. Pre-registered in
+# experiments/2026-11-16-e5-merged-attention-1b/. DDP, SDPA (the merged mask).
+experiment: e5-merged-attention
+name: e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-1b
+seed: 0
+data:
+  variants: [labelled]
+  max_seq_len: 16384
+model:
+  base: checkpoints/adapt-continuation-corpora-e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-1b/final   # a MergedAttention.save dir: encoder, stitch and decoder
+  arch: merged
+  attn: sdpa
+  gradient_checkpointing: true
+optim:
+  lr: 1.0e-5
+  lr_mult: {stitch: 10}
+  warmup_steps: 50
+  weight_decay: 0.1
+  optimizer: adamw8bit
+epochs: 1
+batch_sequences: 32
+micro_tokens: 16384
+val_every: 200
+checkpoint_minutes: 30
+keep_checkpoints: 1
+wandb_project: tt-encdec
+tags: [merged-attention, adapted, stitch-fitted, google/gemma-3-1b-pt, enc-google/t5gemma-2-1b-1b, full-params]

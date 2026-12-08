@@ -21,7 +21,7 @@ One directory per run, `experiments/<date>-<short-slug>/`, containing a `README.
 
 - **Hypothesis** — what is believed, and why it might be true
 - **Prediction** — the specific measurable outcome expected, and what result would disconfirm it
-- **Setup** — experiment (E1 to E6), base checkpoint, dataset build, key hyperparameters. Point at the wandb run for the full config rather than duplicating it.
+- **Setup** — experiment (the run family: E1, E4, E4-mix-and-match, E4-pooled, E5-soft-tokens, E5-merged-attention), base checkpoint, dataset build, key hyperparameters. Point at the wandb run for the full config rather than duplicating it.
 - **wandb run** — project and run id, as a link
 - **Result** — what actually happened, with numbers read from wandb, not recalled
 - **Verdict** — confirmed, disconfirmed, or inconclusive, and what changes as a result
@@ -33,7 +33,7 @@ One directory per run, `experiments/<date>-<short-slug>/`, containing a `README.
 
 **Inconclusive is a legitimate verdict.** A run that crashed, was misconfigured, or produced noise indistinguishable from the baseline gets recorded as inconclusive with the reason. These entries are how the same mistake stops being repeated.
 
-**Disconfirmation gets the same treatment as confirmation.** The two central hypotheses in this project (bidirectional attention helps; transcript pretraining helps) may turn out to be false. Those entries are among the most valuable in the repository and are written up with the same care.
+**Disconfirmation gets the same treatment as confirmation.** Any expectation this project holds (for instance, that the parameters belong in the encoder) may turn out to be false. Those entries are among the most valuable in the repository and are written up with the same care.
 
 **Do not retro-edit a hypothesis to match a result.** If the original hypothesis was wrong, that is what the verdict field records. Rewriting it destroys the only evidence of what was actually predicted.
 
@@ -41,4 +41,4 @@ One directory per run, `experiments/<date>-<short-slug>/`, containing a `README.
 
 ## Cross-linking
 
-Link related experiments to each other. A matched-corpus ablation is only interpretable next to its control, and the two entries should each point at the other.
+Link related experiments to each other. A run is only interpretable next to its control, and the two entries should each point at the other.

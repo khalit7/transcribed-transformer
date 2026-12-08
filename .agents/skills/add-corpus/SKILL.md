@@ -66,7 +66,7 @@ source and citation; licence with the URL you verified it from; **track**; **tie
 
 The "human-verbatim vs ASR output" field matters more than it looks: it decides the tier, and therefore whether the text can be trained on directly or has to go through the channel model first. Corpora shipping **both** are doubly valuable, since they are tier 1 *and* the only thing that can calibrate the channel, so flag them prominently.
 
-**Record the token-length distribution**, not just a total: min, p50, p90, p95, p99 and max over rendered transcripts, using the project tokenizer and `Transcript.render()` so the numbers describe what a model actually receives. A single total hides the shape, and the shape is what decides the benchmark's length buckets, the training sequence length, and how much of the compute budget the long tail consumes. Note explicitly if the distribution is multi-modal, which is common when a corpus mixes short and long recordings, since a p50 in a valley between two modes describes nothing.
+**Record the token-length distribution**, not just a total: min, p50, p90, p95, p99 and max over rendered transcripts, using the tokenizer of the models in use and the rendering a model actually receives (`src/preprocessing/common.render_turns` for corpus text, `label.numbered` in `src/synthesis` for a labelled transcript), so the numbers describe the real input. A single total hides the shape, and the shape is what decides the benchmark's length buckets, the training sequence length, and how much of the compute budget the long tail consumes. Note explicitly if the distribution is multi-modal, which is common when a corpus mixes short and long recordings, since a p50 in a valley between two modes describes nothing.
 
 ## 5. Test
 

@@ -110,7 +110,7 @@ scoring (lenient and strict) and their wandb ids; their wandb runs were exported
 cleanup found two archives still holding their weights (deleted) and three FSDP runs swept up by mistake (the E3 stage and
 fine-tune, the stopped bf16 stochastic-rounding check): their weights are gone, their wandb exports are kept, their wandb
 pages were re-synced from local files where those allowed (the stage in full, the fine-tune to step 590), and their result
-folders are back under `checkpoints/`. When a re-run is scored, its predecessor's numbers are replaced in the README and the notes;
+folders are kept under `checkpoints/_archive/`. When a re-run is scored, its predecessor's numbers are replaced in the README and the notes;
 the record that reported the predecessor keeps its original tables as history under a banner naming them as the
 abandoned run's, with a dated re-read note in its Verdict giving the sound numbers; both sets sit side by side in this
 record's result table.
@@ -119,7 +119,7 @@ wandb: the run ids are listed at the top of the Result section, one per fine-tun
 
 ## Result
 
-Filled as each run scores. Every number here is under the two golds of 2026-09-29 (D61): the same predictions scored by the
+Filled as each run scored; the queue is complete. Every number here is under the two golds of 2026-09-29 (D61): the same predictions scored by the
 patched evaluator against `benchmark.jsonl` as rebuilt with `label` = the teacher's label and `opus_label` = Opus's. The
 predecessors were re-scored the same way, so each pair of rows differs only in the training loop (and, for the two
 native pairs, in the generation backend: the predecessors were generated under BUG-2). Clean and messy variants;

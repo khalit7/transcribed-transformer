@@ -3,7 +3,7 @@
     uv run python -m src.train.evaluate <split.jsonl> <outputs.jsonl> <out_dir> [--wandb-run ID --wandb-project P]
 
 Outputs: one JSON line per (record id, variant) with the model's text and prompt length. The split file's
-records carry the gold label: for the benchmark two of them (D61, 2026-09-29): `label`, the teacher's (the
+records carry the gold label: for the v1 benchmark two of them (since 2026-09-29; v2 and the transfer data have one, `label`): `label`, the teacher's (the
 training labeller's own label, the headline gold, scored over every pair) and `opus_label`, Opus's as a second
 labeller, scored over the pairs that have one (a selected subset: the general_qa pairs the teacher and a second local
 labeller disagreed on, four that had no second opinion, and the family pairs the teacher called `fail`). Every variant a

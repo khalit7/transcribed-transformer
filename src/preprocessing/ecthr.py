@@ -16,7 +16,7 @@ Decisions:
   datasheet records how many there are.
 - Official splits: train -> train, validation -> val, test -> benchmark.
 
-Usage: uv run python -m src.preprocessing.ecthr [--tasks a,b] [--held-out 9,14]
+Usage: uv run python -m src.preprocessing.ecthr [--tasks a,b] [--held-out 8,10]
 """
 
 import argparse

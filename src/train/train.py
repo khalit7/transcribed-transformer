@@ -1,9 +1,10 @@
-"""Fine-tune a decoder on (prompt, target) examples with the loss on the target only.
+"""Fine-tune a model (a decoder, or any of the encoder-decoder architectures of config.ModelConfig.arch) on (prompt,
+target) examples with the loss on the target only; with an `adapt:` block in the config, run an adaptation stage instead.
 
-    torchrun --nproc_per_node 2 -m src.train.train configs/e1/qwen3-1.7b-base.yaml [--resume] [--smoke N]
+    torchrun --nproc_per_node 2 -m src.train.train configs/e1/gemma3-1b-pt.yaml [--resume] [--smoke N]
 
-Data parallel (DDP, one process per GPU). The model and its gradients are bf16; the optimizer owns
-an fp32 master copy of every parameter and writes the update back after each step (bf16 alone
+Data parallel (DDP, one process per GPU; FSDP2 under model.sharding: fsdp). The model and its gradients are bf16; the optimizer owns
+an fp32 master copy of every parameter (unless optim.weights: bf16_sr) and writes the update back after each step (bf16 alone
 rounds away updates smaller than a weight's resolution), 8-bit AdamW by default, gradient
 checkpointing. Logits are computed only at target positions, so the
 vocabulary-sized tensor never spans the whole sequence. Every rank builds the same batching plan
@@ -52,6 +53,7 @@ from src.train.encdec import EncDec
 from src.train.hybrid import Hybrid
 from src.train.masks import FLEX_KERNEL_OPTIONS, prefix_lm_mask
 from src.train.merged import MergedAttention
+from src.train.pooled import pooled_memory
 from src.train.soft import SoftStitched
 from src.train.stitched import Stitched
 
@@ -78,6 +80,10 @@ def load_model(cfg: TrainConfig, device: torch.device):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     tok = AutoTokenizer.from_pretrained(cfg.model.base)
     attn = cfg.model.attn
+    # before any arch's branch returns, so no other arch can build pool marks and then train unpooled
+    if cfg.model.pool_lines and (cfg.model.arch != "hf_encdec" or cfg.model.sharding != "ddp" or cfg.adapt is not None
+                                 or cfg.model.decoder_sees_prompt or cfg.data.overlong != "drop"):
+        raise SystemExit("pool_lines: hf_encdec fine-tuning only, under DDP, decoder_sees_prompt off, data.overlong drop")
     if cfg.model.arch == "encdec":
         if attn == "flash_attention_2":
             try:
@@ -468,6 +474,14 @@ def model_loss(raw, batch: dict, device: torch.device, prefix_lm: str | None = N
 def hf_task_loss(raw, batch: dict, device: torch.device, prefix_lm: str | None) -> tuple[torch.Tensor, int]:
     """target_loss for a Hugging Face model: its encoder-decoder or decoder forward, chunked CE at the target positions."""
     labels = batch["labels"].to(device, non_blocking=True)
+    if getattr(raw.config, "is_encoder_decoder", False) and "enc_cont" in batch:  # E4-pooled: the decoder reads pooled lines
+        enc_out, mem_mask = pooled_memory(raw, batch["enc_ids"].to(device, non_blocking=True),
+                                          batch["enc_mask"].to(device, non_blocking=True), batch["enc_cont"].to(device, non_blocking=True))
+        out = raw.model(encoder_outputs=enc_out, attention_mask=mem_mask,
+                        decoder_input_ids=batch["dec_ids"].to(device, non_blocking=True),
+                        decoder_attention_mask=batch["dec_mask"].to(device, non_blocking=True), use_cache=False)
+        mask = labels != -100
+        return chunked_ce(raw.lm_head, out.last_hidden_state[mask], labels[mask]), int(mask.sum())
     if getattr(raw.config, "is_encoder_decoder", False):  # hf_encdec: the library's own encoder-decoder forward
         out = raw.model(input_ids=batch["enc_ids"].to(device, non_blocking=True),
                         attention_mask=batch["enc_mask"].to(device, non_blocking=True),
@@ -862,8 +876,9 @@ def main() -> None:
             return tr, va
         tr = build_examples(cfg.data.train, tok, cfg.data.variants, cfg.data.max_seq_len, cfg.data.cache_dir, limit=limit,
                             overlong=cfg.data.overlong, questions_per_episode=cfg.data.questions_per_episode,
-                            question_seed=cfg.data.question_seed)
-        va = build_examples(cfg.data.val, tok, ["labelled"], cfg.data.max_seq_len, cfg.data.cache_dir, overlong=cfg.data.overlong)
+                            question_seed=cfg.data.question_seed, pool_lines=cfg.model.pool_lines)
+        va = build_examples(cfg.data.val, tok, ["labelled"], cfg.data.max_seq_len, cfg.data.cache_dir, overlong=cfg.data.overlong,
+                            pool_lines=cfg.model.pool_lines)
         return tr, va
 
     # every rank, before any barrier, so a stale split stops all of them alike (labelled data v2); adaptation runs too,

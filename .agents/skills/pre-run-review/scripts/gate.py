@@ -81,7 +81,7 @@ def main() -> None:
     if last:
         changed = sorted(k for k in set(per) | set(last["files"]) if per.get(k) != last["files"].get(k))
         print(f"  last approval {last['hash'][:12]} on {last['time']}; differing files: {', '.join(changed[:40])}", file=sys.stderr)
-    print("  Run the pre-run-review skill (Codex gpt-6-astra + Opus), fix or reject the findings, then `gate.py approve --note ...`.", file=sys.stderr)
+    print("  Run the pre-run-review skill (two independent reviewers), fix or reject the findings, then `gate.py approve --note ...`.", file=sys.stderr)
     sys.exit(1)
 
 

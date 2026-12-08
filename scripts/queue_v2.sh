@@ -9,6 +9,8 @@
 #   scripts/queue_v2.sh run configs/v2/e1-gemma3-270m-v2.yaml   # arm 1 alone: the budget check
 #   echo 20 > checkpoints/queue_v2.budget                      # the owner's decision on arm 1: questions per episode
 #   scripts/queue_v2.sh all                                     # every arm, in the order scripts/make_v2_configs.py gives
+#   scripts/queue_v2.sh adapt <adapt config.yaml>...            # adaptation stages, each behind the gate
+#   scripts/queue_v2.sh gate-args [<config.yaml>...]            # print the gate's argument list for `all` (or for `run` of these)
 #
 # `all` refuses until the budget decision is written after arm 1's score, every config must train on that many questions
 # per episode, and a finished arm is only skipped or reused if its exported training config equals the current one.
@@ -42,7 +44,7 @@ log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 # launch until it is reviewed. A missing stitch, or a config the reader cannot read, stops the queue here. Only stdout
 # becomes the list; stderr (uv or Python warnings) is shown only when the reader fails.
 CONFIG_ARGS=()
-if [[ "${1:-}" == run || "${1:-}" == gate-args ]]; then CONFIG_ARGS=("${@:2}"); fi
+if [[ "${1:-}" == run || "${1:-}" == adapt || "${1:-}" == gate-args ]]; then CONFIG_ARGS=("${@:2}"); fi
 STITCH_ERR=$(mktemp)
 STITCH_OUT=$(uv run --no-sync python -c "
 import subprocess, sys, yaml
@@ -77,7 +79,7 @@ gen_cmd() {  # $1 model_dir $2 arch $3 base $4 encoder_base $5 out
     case "$2" in
         decoder) GEN_CMD=".venv-vllm/bin/python -m src.train.generate $common --backend vllm --max-model-len $CAP" ;;
         hf_encdec) GEN_CMD="uv run --no-sync python -m src.train.generate $common --backend hf_encdec" ;;
-        stitched|soft)
+        stitched|soft|merged)  # merged (E5-merged-attention): generate.py --backend merged, the stitched batch budget
             local bt=160000; [[ "$3" == *4b* || "$4" == *4b* ]] && bt=40000
             GEN_CMD="uv run --no-sync python -m src.train.generate $common --backend $2 --batch-tokens $bt" ;;
         *) log "no generation backend for arch $2 ($1); stopping"; exit 1 ;;
@@ -190,6 +192,44 @@ h.update(json.loads(Path('data/labelled_data_v2/benchmark_summary.json').read_te
 print(h.hexdigest())" "$1"
 }
 
+# Generation runs one process per GPU (generate.py --shard k/2): every process plans the same length-sorted batches and
+# decodes every other one, into <out>.shard<k>of2, so each batch holds the rows it would unsharded. When one process
+# fails the other is stopped; the shard files stay for a resume (generate.py skips every row already in <out> or any
+# shard file). Once both succeed the shard files are merged into <out>, which is all the rest of the queue reads.
+GEN_GPUS=2
+gen_sharded() {  # $1 outputs, rest: the generation command
+    local out=$1; shift
+    local k pid failed=0 pids=() left=() done_pid
+    for ((k = 0; k < GEN_GPUS; k++)); do
+        # its own process group, so stopping it reaches the Python under `uv run` too
+        CUDA_VISIBLE_DEVICES=$k setsid "$@" --shard "$k/$GEN_GPUS" >> "$out.gpu$k.log" 2>&1 &
+        pids+=($!)
+    done
+    echo "generation on $GEN_GPUS GPUs: pids ${pids[*]}, logs $out.gpu*.log"
+    # the shards are in their own sessions, so a Ctrl-C or a TERM to the queue would not reach them: forward it, or a
+    # relaunch would run a second writer on each GPU and shard file. A SIGKILL cannot be forwarded; after one, stop
+    # them with `pkill -f src.train.generate` before relaunching.
+    # shellcheck disable=SC2064
+    trap "kill -TERM -- ${pids[*]/#/-} 2>/dev/null; exit 143" INT TERM HUP
+    left=("${pids[@]}")
+    while ((${#left[@]})); do  # wait for whichever finishes first; a failure stops the rest at once
+        done_pid=
+        if ! wait -n -p done_pid "${left[@]}"; then failed=1; break; fi
+        local rest=()
+        for pid in "${left[@]}"; do [[ $pid == "$done_pid" ]] || rest+=("$pid"); done
+        left=("${rest[@]}")
+    done
+    if ((failed)); then
+        for pid in "${left[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+        for pid in "${left[@]}"; do wait "$pid" 2>/dev/null || true; done
+        tail -n 5 "$out".gpu*.log
+        trap - INT TERM HUP
+        echo "a generation shard failed; the other was stopped"; return 1
+    fi
+    trap - INT TERM HUP
+    uv run --no-sync python -c "import sys; from pathlib import Path; from src.train.generate import merge_shards; merge_shards(Path(sys.argv[1]))" "$out"
+}
+
 # a generation killed mid-write can leave a partial last line, which generate.py's resume cannot parse: drop it
 repair_tail() {  # $1 outputs
     uv run --no-sync python -c "
@@ -259,9 +299,11 @@ run() {  # $1 config
     stamp=$(gen_stamp "$dir")
     # the stamp is written before generation starts, so an interrupted generation of this export resumes; outputs with
     # another stamp (or none) came from another export or benchmark and are discarded
-    if [[ -f $gen && "$(cat "$gen.stamp" 2>/dev/null || true)" != "$stamp" ]]; then
+    local shards=("$gen".shard*of*)  # shard files left by an interrupted two-GPU generation count as outputs too
+    [[ -e ${shards[0]} ]] || shards=()
+    if [[ ( -f $gen || ${#shards[@]} -gt 0 ) && "$(cat "$gen.stamp" 2>/dev/null || true)" != "$stamp" ]]; then
         log "gen $name: outputs were made from another export or benchmark; regenerating"
-        rm -f "$gen" "$dir/eval/benchmark/score.stamp" "$dir/eval/benchmark/wandb.json"
+        rm -f "$gen" "$gen".shard*of* "$dir/eval/benchmark/score.stamp" "$dir/eval/benchmark/wandb.json"
     fi
     [[ -f $gen ]] && stage "repair $name" repair_tail "$gen"
     if [[ ! -f $gen ]] || ! complete "$gen" >/dev/null 2>&1; then
@@ -269,7 +311,7 @@ run() {  # $1 config
         gen_cmd "$dir/final" "$arch" "$base" "$enc" "$gen"
         mkdir -p "$(dirname "$gen")"; echo "$stamp" > "$gen.stamp"
         # shellcheck disable=SC2086
-        stage "gen $name" $GEN_CMD
+        stage "gen $name" gen_sharded "$gen" $GEN_CMD
     fi
     gate "score $name"
     pin_probes
@@ -279,6 +321,28 @@ run() {  # $1 config
         --cap-tokens $((CAP - MAX_TOKENS)) --tokenizer "$dir/final" --probes "$PROBES" \
         --wandb-run "$(cat "$dir/wandb_id")" --wandb-project "$proj"
     echo "$stamp $(sha1sum "$PROBES" | cut -d' ' -f1)" > "$dir/eval/benchmark/score.stamp"
+}
+
+# An adaptation stage (configs/adapt/), whose export is the base of a later fine-tune: the gate, a smoke on the longest
+# examples, the resume check, then training. Skipped when its final export exists and was written by this very config.
+# Nothing is generated or scored here; the fine-tune that starts from the export runs through `run`.
+adapt_stage() {  # $1 config
+    local cfg=$1 name arch base enc proj dir
+    read -r name arch base enc proj < <(cfg_fields "$cfg") || { log "cannot read config $cfg; stopping"; exit 1; }
+    uv run --no-sync python -c "
+import sys; from pathlib import Path; from src.train.config import load_config
+sys.exit(0 if load_config(Path(sys.argv[1])).adapt is not None else 1)" "$cfg" || { log "$cfg is not an adaptation config; stopping"; exit 1; }
+    dir=checkpoints/$name
+    if trained "$dir"; then
+        stage "final config $name" final_matches "$cfg" "$dir"  # aborts if the export came from another config
+        log "skip $name: adaptation export exists"; return
+    fi
+    gate "adapt $name"
+    local alloc=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    stage "smoke $name" env WANDB_MODE=disabled $alloc uv run --no-sync torchrun --nproc_per_node 2 -m src.train.train "$cfg" --smoke 3 --smoke-longest
+    stage "resume check $name" resume_matches "$cfg" "$dir"
+    stage "train $name" env WANDB_MODE=online $alloc uv run --no-sync torchrun --nproc_per_node 2 -m src.train.train "$cfg" --resume
+    trained "$dir" || { log "$name: training ended without a final export; stopping"; exit 1; }
 }
 
 # the pause: arm 1 scored, then the budget decision (questions per episode) written after its score
@@ -313,6 +377,8 @@ case "${1:-}" in
              stage "budget" budget_matches "$(cat checkpoints/queue_v2.budget)" "$@"
          fi
          stage "check build" check_build; for c in "$@"; do run "$c"; done; log "QUEUE DONE ($#)" ;;
+    adapt) shift; [[ $# -gt 0 ]] || { echo "usage: $SELF adapt <adapt config.yaml>..."; exit 2; }
+         for c in "$@"; do adapt_stage "$c"; done; log "ADAPT DONE ($#)" ;;
     gate-args) printf '%s\n' "$SELF" "$GEN" "${STITCHES[@]}" ;;  # the gate's argument list for `all` (with configs: for `run`), in order
-    *) echo "usage: $SELF all | run <config.yaml>... | gate-args [<config.yaml>...]"; exit 2 ;;
+    *) echo "usage: $SELF all | run <config.yaml>... | adapt <adapt config.yaml>... | gate-args [<config.yaml>...]"; exit 2 ;;
 esac

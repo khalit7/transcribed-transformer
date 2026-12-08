@@ -259,3 +259,106 @@ def test_layer_targets_capture_each_layers_normalised_input(tmp_path):
     want = t.text.layers[0].input_layernorm(t.text.embed_tokens(ids))[mask.bool()].float()
     torch.testing.assert_close(out[0], want, rtol=1e-4, atol=1e-4)
     assert not torch.allclose(out[1], out[0])  # each layer its own target
+
+
+def test_best_scale_and_its_explained_variance_match_a_direct_computation():
+    """`scaled` returns s = argmin Σ‖s p − y‖² and the explained variance of s p, streamed over chunks, equal to the
+    direct computation; a target that is exactly twice the prediction gives s = 2 and full explained variance."""
+    from src.train.fit_stitch import StreamedVariance
+    torch.manual_seed(0)
+    x = torch.randn(2000, 5, dtype=torch.float64)
+    w, b = torch.randn(4, 5, dtype=torch.float64), torch.randn(4, dtype=torch.float64)
+    p = x @ w.T + b
+    y_noisy = 0.6 * p + 0.3 * torch.randn(2000, 4, dtype=torch.float64)
+    sv = StreamedVariance(2)
+    for i in range(0, 2000, 300):
+        sv.add(x[i:i + 300], [2 * p[i:i + 300], y_noisy[i:i + 300]], [w, w], [b, b])
+    (s_exact, ev_exact), (s, ev) = sv.scaled()
+    assert abs(s_exact - 2.0) < 1e-9 and abs(ev_exact - 1.0) < 1e-9
+    s_direct = float((p * y_noisy).sum() / p.pow(2).sum())
+    ev_direct = 1 - float((y_noisy - s_direct * p).pow(2).sum() / (y_noisy - y_noisy.mean(0)).pow(2).sum())
+    assert abs(s - s_direct) < 1e-9 and abs(ev - ev_direct) < 1e-9
+    # the unscaled score is unchanged by the new sums
+    ev_plain = 1 - float((y_noisy - p).pow(2).sum() / (y_noisy - y_noisy.mean(0)).pow(2).sum())
+    assert abs(sv.explained()[1] - ev_plain) < 1e-9
+
+
+def test_identity_reference_scores_the_unmapped_states():
+    """With an identity weight and a zero bias, StreamedVariance scores x itself as the prediction of y."""
+    from src.train.fit_stitch import StreamedVariance
+    torch.manual_seed(1)
+    x = torch.randn(1000, 3, dtype=torch.float64)
+    y = 3 * x + 0.1 * torch.randn(1000, 3, dtype=torch.float64)
+    sv = StreamedVariance(1)
+    sv.add(x, [y], [torch.eye(3, dtype=torch.float64)], [torch.zeros(3, dtype=torch.float64)])
+    ev = sv.explained()[0]
+    assert abs(ev - (1 - float((y - x).pow(2).sum() / (y - y.mean(0)).pow(2).sum()))) < 1e-9
+    (s, ev_s), = sv.scaled()
+    assert abs(s - 3.0) < 0.01 and ev_s > 0.99 > ev
+
+
+def test_layer_mean_heldout_wiring_target_order_identity_gate_and_report():
+    """`layer_mean_heldout` (the held-out pass main() runs): targets are the layer mean first, then each layer; the
+    identity reference exists only when the widths match; every report value is JSON-serialisable; the gains and size
+    ratios come out where a known construction puts them."""
+    import json
+
+    from src.train.fit_stitch import layer_mean_heldout
+    torch.manual_seed(2)
+    x = torch.randn(1200, 4, dtype=torch.float64)
+    w, b = torch.eye(4, dtype=torch.float64), torch.zeros(4, dtype=torch.float64)
+    # layer 0 = 2x, layer 1 = 4x: mean 3x; the map is the identity, so gains and size ratios are 3, 2, 4
+    chunks = [(x[i:i + 400], [2 * x[i:i + 400], 4 * x[i:i + 400]]) for i in range(0, 1200, 400)]
+    evs, extra = layer_mean_heldout(iter(chunks), w, b)
+    assert len(evs) == 3
+    json.dumps(extra)
+    assert abs(extra["best_scale_mean"] - 3) < 1e-3 and [round(g, 3) for g in extra["best_scale_per_layer"]] == [2.0, 4.0]
+    assert abs(extra["norm_ratio_mean"] - 3) < 1e-3 and [round(r, 3) for r in extra["norm_ratio_per_layer"]] == [2.0, 4.0]
+    assert extra["explained_variance_heldout_at_best_scale_mean"] > 0.999
+    # widths match: the identity is scored, and here it is the map itself
+    assert extra["identity_explained_variance_heldout"] == round(evs[0], 4)
+    assert len(extra["identity_best_scale_per_layer"]) == 2
+    # widths differ: no identity reference
+    w2, b2 = torch.randn(3, 4, dtype=torch.float64), torch.zeros(3, dtype=torch.float64)
+    chunks2 = [(x[i:i + 400], [x[i:i + 400, :3], x[i:i + 400, 1:]]) for i in range(0, 1200, 400)]
+    _, extra2 = layer_mean_heldout(iter(chunks2), w2, b2)
+    assert all(extra2[k] is None for k in extra2 if k.startswith("identity_"))
+    json.dumps(extra2)
+
+
+def test_zero_prediction_gives_a_zero_gain_and_the_uncentred_residual():
+    from src.train.fit_stitch import StreamedVariance
+    x = torch.randn(50, 2, dtype=torch.float64)
+    y = torch.randn(50, 2, dtype=torch.float64) + 1
+    sv = StreamedVariance(1)
+    sv.add(x, [y], [torch.zeros(2, 2, dtype=torch.float64)], [torch.zeros(2, dtype=torch.float64)])
+    (s, ev), = sv.scaled()
+    assert s == 0.0 and abs(ev - sv.explained()[0]) < 1e-12 and sv.norm_ratio() == [float("inf")]
+
+
+def test_layer_mean_heldout_identity_differs_from_the_map_and_ratio_differs_from_gain():
+    """With a non-identity square map, the identity reference scores x itself (not the map), and on a noisy target the
+    size ratio exceeds the gain (the gain is shrunk by misalignment, the ratio is not); a non-finite value is reported
+    as None so the report stays strict JSON."""
+    import json
+
+    from src.train.fit_stitch import StreamedVariance, layer_mean_heldout
+    torch.manual_seed(3)
+    x = torch.randn(1500, 4, dtype=torch.float64)
+    w = torch.randn(4, 4, dtype=torch.float64)
+    b = torch.randn(4, dtype=torch.float64)
+    p = x @ w.T + b
+    ys = [p + 2 * torch.randn(1500, 4, dtype=torch.float64), 0.5 * p]
+    chunks = [(x[i:i + 500], [y[i:i + 500] for y in ys]) for i in range(0, 1500, 500)]
+    evs, extra = layer_mean_heldout(iter(chunks), w, b)
+    ref = StreamedVariance(3)
+    ref.add(x, [torch.stack(ys).mean(0), *ys], [torch.eye(4, dtype=torch.float64)] * 3, [torch.zeros(4, dtype=torch.float64)] * 3)
+    assert extra["identity_explained_variance_heldout_per_layer"] == [round(e, 4) for e in ref.explained()[1:]]
+    assert extra["identity_explained_variance_heldout"] != round(evs[0], 4)
+    noisy_gain, noisy_ratio = extra["best_scale_per_layer"][0], extra["norm_ratio_per_layer"][0]
+    assert noisy_ratio > noisy_gain + 0.05
+    assert abs(extra["best_scale_per_layer"][1] - 0.5) < 1e-3 and abs(extra["norm_ratio_per_layer"][1] - 0.5) < 1e-3
+    # a zero map: the ratio is infinite, reported as None, and the report is strict JSON
+    _, extra0 = layer_mean_heldout(iter(chunks), torch.zeros(4, 4, dtype=torch.float64), torch.zeros(4, dtype=torch.float64))
+    assert extra0["norm_ratio_mean"] is None
+    json.dumps(extra0, allow_nan=False)

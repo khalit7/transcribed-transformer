@@ -1,6 +1,8 @@
 """(transcript, question) -> (prompt, target) examples for fine-tuning, and the batching plan.
 
-The prompt is the labelling prompt of src/synthesis/label.py without the confidence request, so
+The prompt is the task template of the record's family (PROMPT_TEMPLATES: data/labelled_data/prompts/
+train_task_compliance.txt for v1, which is the labelling prompt of src/synthesis/label.py without the confidence
+request; train_task_transfer.txt for the transfer data; data/labelled_data_v2/prompts/train_task.txt for v2), so
 every arm sees the same text: the numbered transcript, the question,
 its options with their grading rules, and the instruction to cite evidence first. The target is the
 label as compact JSON in the same order (evidence, answer, summary, tags when the question has a
@@ -15,8 +17,10 @@ import hashlib
 import json
 import random
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -38,6 +42,79 @@ PROMPT_DEFAULT = prompts.V1 / "train_task_compliance.txt"
 # How the transcript's lines are numbered, per family: v2's podcast data uses `<n>. <speaker>:<utterance>` (D76), the
 # rest v1's `<n>: <speaker>: <utterance>`.
 NUMBERING = {"podcast": numbered_v2}
+
+# E4-pooled (model.pool_lines, src/train/pooled.py): where the transcript sits in a task prompt, so each line's content
+# can be pooled into one memory position. Every task template carries these markers and numbers its lines: `<n>.` in
+# data/labelled_data_v2/prompts/train_task.txt (numbered_v2), `<n>:` in the v1 templates (numbered). pool_lines is used on
+# the v1 and v2 compliance-style data only: pooling needs overlong: drop, so the transfer configs, which truncate
+# (overlong: truncate), are refused.
+POOL_HEAD, POOL_TAIL = "\nTRANSCRIPT\n", "\n\nQUESTION: "
+_LINE_NO = re.compile(r"(\d+)[.:]")
+
+
+def pooled_line_spans(prompt: str) -> list[tuple[int, int]]:
+    """Character spans of the transcript lines' contents in a task prompt: each runs from just after a line's `<n>.`
+    (v2) or `<n>:` (v1) to
+    the start of the next line's number (its closing newline included), the last to the end of the transcript block. A
+    new span opens only at the next expected number at the start of a line, so a stray newline inside an utterance stays
+    inside its line's span. Raises when the prompt has no transcript block or no line numbered 1."""
+    a = prompt.find(POOL_HEAD)
+    b = prompt.rfind(POOL_TAIL)
+    if a < 0 or b < a:
+        raise ValueError("pool_lines: the prompt has no TRANSCRIPT ... QUESTION block")
+    pos, expect, starts = a + len(POOL_HEAD), 1, []
+    while pos <= b:
+        m = _LINE_NO.match(prompt, pos, b)
+        if m and int(m.group(1)) == expect:
+            starts.append((pos, m.end()))
+            expect += 1
+        nl = prompt.find("\n", pos, b)
+        if nl < 0:
+            break
+        pos = nl + 1
+    if not starts:
+        raise ValueError("pool_lines: no line numbered 1 in the transcript block")
+    return [(c, starts[k + 1][0] if k + 1 < len(starts) else b) for k, (_, c) in enumerate(starts)]
+
+
+def pooled_spans_match(prompt: str, lines: list[str], family: str = "podcast") -> bool:
+    """True when the prompt's pooled spans are exactly its transcript lines' contents as the family's numbering renders
+    them (everything after the line's number and its `.` or `:`, then the newline for every line but the last): a
+    stronger check than counting spans, which a newline followed by the next number inside an utterance could pass
+    while mis-grouping. Each line is rendered on its own as line 1 and its leading `1.` / `1:` removed."""
+    spans = pooled_line_spans(prompt)
+    if len(spans) != len(lines):
+        return False
+    number = NUMBERING.get(family, numbered)
+    for k, ((s, e), ln) in enumerate(zip(spans, lines)):
+        if prompt[s:e] != number([ln])[2:] + ("\n" if k + 1 < len(lines) else ""):
+            return False
+    return True
+
+
+def pool_marks(spans: list[tuple[int, int]], offsets: list[tuple[int, int]]) -> np.ndarray:
+    """Per prompt token, 1 where it continues the pooled group of the token before it (both lie wholly inside the same
+    line's span), else 0. Every other token (the frame, the line numbers, a token straddling a span's edge, special
+    tokens with empty offsets) keeps its own memory position."""
+    out = np.zeros(len(offsets), dtype=np.int8)
+    k, prev = 0, -1
+    for t, (s, e) in enumerate(offsets):
+        g = -1
+        if e > s:
+            while k < len(spans) and spans[k][1] <= s:
+                k += 1
+            if k < len(spans) and spans[k][0] <= s and e <= spans[k][1]:
+                g = k
+        out[t] = 1 if g >= 0 and g == prev else 0
+        prev = g
+    return out
+
+
+def prompt_pool_marks(tokenizer, prompts_: list[str]) -> tuple[list[list[int]], list[np.ndarray]]:
+    """Token ids (with the tokenizer's default special tokens, as everywhere) and pool marks for each prompt; the one
+    function training and generation both use, so the two cannot group tokens differently."""
+    enc = tokenizer(prompts_, return_offsets_mapping=True)
+    return enc["input_ids"], [pool_marks(pooled_line_spans(p), off) for p, off in zip(prompts_, enc["offset_mapping"])]
 
 
 def prompt_template(family: str) -> Path:
@@ -107,6 +184,7 @@ class Example:
     variant: str
     input_ids: np.ndarray  # int32; a Python list of ints would cost ~30x the memory over 200M tokens
     n_prompt: int  # loss starts after this many tokens
+    pool_cont: np.ndarray | None = None  # E4-pooled: int8 per prompt token, pool_marks (None when not pooling)
 
     @property
     def n_target(self) -> int:
@@ -172,7 +250,7 @@ def check_questions(split_dir: Path) -> None:
                              "rebuild (python -m src.synthesis_v2.benchmark)")
 
 
-def _render_digest() -> str:
+def _render_digest(pooled: bool = False) -> str:
     """Everything that shapes a rendered prompt or target beyond the record itself: every template file in both prompt
     folders (the v2 shared definitions included) and the source of the functions that number lines and assemble the
     prompt and target. A change to any of them must miss the example cache, or training and evaluation would see
@@ -181,26 +259,36 @@ def _render_digest() -> str:
 
     from src.synthesis_v2 import question_bank
     files = sorted([*prompts.V1.glob("*.txt"), *prompts.V2.glob("*.txt")])
-    funcs = (numbered, *NUMBERING.values(), task_prompt, target_text, record_prompt, record_lines, prompt_template,
+    funcs: tuple[Callable[..., Any], ...] = (numbered, *NUMBERING.values(), task_prompt, target_text, record_prompt, record_lines, prompt_template,
              fit_prompt, _variants_of, prompts.render, question_bank.with_definitions)
+    if pooled:  # only a pooled build's key covers the pooling functions, so existing caches stay valid
+        funcs = (*funcs, pooled_line_spans, pool_marks, prompt_pool_marks, pooled_spans_match)
     src = "".join(inspect.getsource(f) for f in funcs)
+    if pooled:  # and the module constants they read
+        src += POOL_HEAD + POOL_TAIL + _LINE_NO.pattern
     return hashlib.sha1((prompts.digest(*files) + src).encode()).hexdigest()[:12]
 
 
 def build_examples(path: Path, tokenizer, variants: list[str], max_seq_len: int,
                    cache_dir: Path | None = None, limit: int | None = None,
                    overlong: str = "drop", questions_per_episode: int | None = None,
-                   question_seed: int = 0) -> tuple[list[Example], dict]:
+                   question_seed: int = 0, pool_lines: bool = False) -> tuple[list[Example], dict]:
     """Tokenised examples for one side of the split, every record whatever its licence track (training is
     research-only; the tracks govern the labelled-data release, not what a model may see). Cached by
     content as one flat int32 tensor plus offsets; prompts are tokenised in chunks so the text never
     sits in memory all at once. A record whose prompt, target and eos exceed max_seq_len is dropped
     (`overlong="drop"`, the compliance data) or has its document cut to fit (`"truncate"`, see fit_prompt).
-    `questions_per_episode`: keep only that many questions per transcript (question_subset), None keeps every record."""
+    `questions_per_episode`: keep only that many questions per transcript (question_subset), None keeps every record.
+    `pool_lines` (E4-pooled): also record each prompt token's pool mark (prompt_pool_marks), checking that every prompt
+    yields exactly its transcript lines as pooled spans (pooled_spans_match); only with `overlong="drop"`."""
     templates = prompts.digest(PROMPT_DEFAULT, *PROMPT_TEMPLATES.values())  # a changed prompt file invalidates the cache
-    key = hashlib.sha1(f"{path}|{path.stat().st_mtime_ns}|{tokenizer.name_or_path}|{variants}|{max_seq_len}|{limit}|{overlong}|{templates}"
-                       f"|{_render_digest()}|{questions_per_episode}|{question_seed}".encode()).hexdigest()[:16]
+    # an unpooled build's key is unchanged from before pooling existed, so its existing caches stay valid
+    key = hashlib.sha1((f"{path}|{path.stat().st_mtime_ns}|{tokenizer.name_or_path}|{variants}|{max_seq_len}|{limit}|{overlong}|{templates}"
+                        f"|{_render_digest(pool_lines)}|{questions_per_episode}|{question_seed}"
+                        + ("|pool_lines" if pool_lines else "")).encode()).hexdigest()[:16]
     cache = (cache_dir / f"{path.stem}-{key}.pt") if cache_dir else None
+    if pool_lines and overlong != "drop":
+        raise ValueError("pool_lines: only with overlong=drop (a truncated document would need its marks recomputed)")
     if cache and cache.exists():
         return _load_cache(cache)
     eos = tokenizer.eos_token_id
@@ -214,9 +302,15 @@ def build_examples(path: Path, tokenizer, variants: list[str], max_seq_len: int,
         if not pending:
             return
         # the prompt opens with the tokenizer's own start token when it has one (<bos> for Gemma; Qwen adds nothing)
-        enc_p = tokenizer([p for _, _, p, _, _ in pending])["input_ids"]
+        if pool_lines:
+            enc_p, marks = prompt_pool_marks(tokenizer, [p for _, _, p, _, _ in pending])
+            for id_, v, p, _, r in pending:
+                if not pooled_spans_match(p, record_lines(r, v), r["question"]["family"]):
+                    raise ValueError(f"pool_lines: {id_} ({v}): the pooled spans are not exactly the transcript's lines")
+        else:
+            enc_p, marks = tokenizer([p for _, _, p, _, _ in pending])["input_ids"], [None] * len(pending)
         enc_t = tokenizer([t for _, _, _, t, _ in pending], add_special_tokens=False)["input_ids"]
-        for (id_, v, _, _, r), ip, it in zip(pending, enc_p, enc_t):
+        for (id_, v, _, _, r), ip, it, mk in zip(pending, enc_p, enc_t, marks):
             if len(ip) + len(it) + 1 > max_seq_len:
                 if overlong != "truncate":
                     dropped += 1
@@ -228,7 +322,8 @@ def build_examples(path: Path, tokenizer, variants: list[str], max_seq_len: int,
                 ip = tokenizer(cut + SEP)["input_ids"]
                 assert len(ip) + len(it) + 1 <= max_seq_len, (id_, len(ip), len(it))
                 truncated += 1
-            examples.append(Example(id=id_, variant=v, input_ids=np.asarray(ip + it + [eos], dtype=np.int32), n_prompt=len(ip)))
+            examples.append(Example(id=id_, variant=v, input_ids=np.asarray(ip + it + [eos], dtype=np.int32), n_prompt=len(ip),
+                                    pool_cont=mk))
         pending.clear()
 
     keep = question_subset(path, questions_per_episode, question_seed) if questions_per_episode else None
@@ -262,7 +357,10 @@ def _save_cache(cache: Path, examples: list[Example], stats: dict) -> None:
     flat = np.concatenate([e.input_ids for e in examples]) if examples else np.zeros(0, dtype=np.int32)
     torch.save({"ids": [e.id for e in examples], "variants": [e.variant for e in examples],
                 "n_prompt": np.asarray([e.n_prompt for e in examples], dtype=np.int64),
-                "offsets": np.concatenate([[0], np.cumsum(lengths)]), "flat": torch.from_numpy(flat), "stats": stats}, cache)
+                "offsets": np.concatenate([[0], np.cumsum(lengths)]), "flat": torch.from_numpy(flat), "stats": stats,
+                # E4-pooled: the prompt tokens' pool marks, concatenated in example order (n_prompt each)
+                "pool_flat": (torch.from_numpy(np.concatenate([e.pool_cont for e in examples]))
+                              if examples and examples[0].pool_cont is not None else None)}, cache)
 
 
 def _load_cache(cache: Path) -> tuple[list[Example], dict]:
@@ -271,6 +369,11 @@ def _load_cache(cache: Path) -> tuple[list[Example], dict]:
     off = d["offsets"]
     examples = [Example(id=i, variant=v, input_ids=flat[off[k]:off[k + 1]], n_prompt=int(d["n_prompt"][k]))
                 for k, (i, v) in enumerate(zip(d["ids"], d["variants"]))]
+    if d.get("pool_flat") is not None:
+        pool = d["pool_flat"].numpy()
+        poff = np.concatenate([[0], np.cumsum(d["n_prompt"])])
+        for k, e in enumerate(examples):
+            e.pool_cont = pool[poff[k]:poff[k + 1]]
     return examples, d["stats"]
 
 
@@ -515,7 +618,18 @@ def collate_encdec(examples: list[Example], idx: list[int], pad_id: int, start_i
             dec_ids[r, off:off + k] = torch.from_numpy(pre.astype(np.int64))
         dec_ids[r, off + k:off + k + len(tg) - 1] = t[:-1]; dec_mask[r, :off + k + len(tg) - 1] = 1
         labels[r, off + k - 1:off + k - 1 + len(tg)] = t  # the last prompt token (or start_id) predicts the first target token
-    return {"enc_ids": enc_ids, "enc_mask": enc_mask, "dec_ids": dec_ids, "dec_mask": dec_mask, "labels": labels}
+    out = {"enc_ids": enc_ids, "enc_mask": enc_mask, "dec_ids": dec_ids, "dec_mask": dec_mask, "labels": labels}
+    pooled = [examples[i].pool_cont is not None for i in idx]
+    if any(pooled):  # E4-pooled: the encoder side is the whole prompt, so its marks line up token for token
+        if seq2seq or not all(pooled):
+            raise ValueError("pool_lines: fine-tuning batches only, and every example must carry pool marks")
+        enc_cont = torch.zeros((len(idx), ne), dtype=torch.long)
+        for r, i in enumerate(idx):
+            mk = examples[i].pool_cont
+            assert mk is not None and len(mk) == len(encs[r]), (examples[i].id, None if mk is None else len(mk), len(encs[r]))
+            enc_cont[r, :len(mk)] = torch.from_numpy(mk.astype(np.int64))
+        out["enc_cont"] = enc_cont
+    return out
 
 
 @dataclass

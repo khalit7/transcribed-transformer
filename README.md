@@ -1,134 +1,236 @@
 # transcribed-transformer
 
-Research towards models that answer compliance questions over collections of ASR call transcripts, and a measurement of where model capacity should go for a long-input, short-output task over that text: into an encoder that reads the transcript, or into the decoder that writes the judgement.
+Research on models that read a long conversation transcript and write a short structured answer. The aim is to build
+such a model by combining encoders and decoders that already exist, and to measure what makes the combination work.
 
-> **Status (2026-10-28): the project's focus is question 3 below, where capacity should go in a long-input, short-output model; question 2 is parked as a trend from abandoned runs and question 1 is deferred. The re-run queue under the fixed loop is complete (seventeen runs, record linked below); every number in this table is from a sound run or marked as from an abandoned one.** A gradient-synchronisation bug in the two-GPU data-parallel training loop (found 2026-09-28; every affected run trained on half the data at half the batch) invalidated the absolute numbers of most arms. Seventeen runs completed under the fixed loop between 2026-09-28 and 2026-10-05, thirteen re-runs of abandoned arms and four new arms (the 270M-decoder column) (the record is linked from the E1 row); the Qwen3 E1 and E2 ladder, the two E6 hybrids and the E5-soft-tokens+ pair were not re-run and their rows say so. After the re-runs, under both golds: the native encoder-decoders lead the decoders of their own size on zero-shot transfer and on evidence, the sound 3 to 4B decoders are level with the 2B native pair rather than ahead of it, and an encoder stitched in front of a small decoder is worth most where the decoder can do least on its own.
+> **Status (2026-12-08).** The project focuses on the three questions below. Every number in this file comes from a
+> recorded run, one seed each. The section "What has been run so far" is a snapshot and will change as runs are added.
 
-## TLDR — context and motivation
+## The task
 
-Compliance question answering over call transcripts is a task where reported results and deployed results tend to diverge. Models that look strong on benchmarks built from clean written text do noticeably worse once the input is genuine ASR output, and the usual response is to reach for a frontier model behind an API. That works. It is also an expensive answer to a task that ought to be tractable at a fraction of the size.
+Compliance question answering over call transcripts in a regulated domain. Conversations between staff and customers are
+recorded, transcribed and reviewed against questions such as *did the customer make a complaint* or *did the customer
+show signs of vulnerability*.
 
-The wager here is that the cause is the input itself. **Transcribed speech is disfluent, and it is long.** Fillers, restarts, repairs and recognition errors are not noise to be cleaned away before the real work starts; they *are* the distribution. And a compliance judgement usually depends on how the whole conversation fits together, while causal attention builds each part of the transcript's representation without seeing what comes after it.
+- **Input:** one or more diarised ASR transcripts, one speaker turn per numbered line, up to tens of thousands of
+  tokens, with a question and a definition of each permitted answer.
+- **Output:** an answer from the supplied options, the line numbers that support it, and a one-sentence reason.
+- **Questions are input, not a trained-in label set.** The set of questions is open-ended, so a question never seen
+  in training has to work. Every benchmark here holds some questions out of training to measure that.
 
-This repository exists to put numbers on that rather than assert it, and to train models that work on ASR-mangled text instead of in spite of it.
-
-## The problem
-
-In regulated industries, conversations between staff and customers are recorded, transcribed, and reviewed against compliance questions. The questions vary in kind and are usually written by the reviewing organisation: *did the advisor communicate clearly*, *did the customer show signs of vulnerability*, *did the customer make a complaint*, *was it handled properly*.
-
-The task has a specific and unusual shape:
-
-- **Input is long, but not uniformly.** A single transcript can run to tens of thousands of tokens, while a great many are far shorter. A *case* is the whole interaction with one customer: several transcripts, judged together.
-- **The text is diarised ASR output.** Speaker-labelled turns, one turn per line (rendered to the model as `<line number>: <speaker>: <text>`, so evidence can be cited by line), with disfluencies, recognition errors, and machine-restored punctuation. Roles are not labelled: who is the advisor and who is the customer has to be inferred from the conversation, and calls are not reliably two-party — spouses, relatives and colleagues join advice calls, which regulatory guidance on vulnerable customers explicitly anticipates.
-- **Output is short and structured.** For each question: one answer, the set of transcript line numbers that constitute evidence, and a short justification.
-- **Questions are open-ended, and so are their answers.** New questions are written all the time, by different organisations. The model receives the question text, the permitted answers, and the grading rule for each one, all as input. It cannot rely on a fixed, trained-in label set: the same underlying judgement is variously expressed as `{yes, no}`, as `{pass, partial pass, fail, NA}`, or as opaque codes. A question never seen during training must work. *(Scope today: the question bank and the data schema use one four-value vocabulary, `pass | fail | partial_pass | NA`, with each question choosing its subset; other vocabularies are the design intent and not yet supported by the schema.)*
-- **Case semantics differ per question.** Some questions pass if *any* call satisfies them; others only if *every* call does. The model has to infer which from the question.
-
-Scope: **speech transcripts only.** Chat logs, scanned documents and emails are excluded, because the questions below are specifically about ASR distribution and disfluency.
+The input is long and the output is short. A decoder-only model uses the same parameters to read the transcript and to
+write the answer; an encoder-decoder can split them. The three questions follow from that.
 
 ## Three questions
 
-The project started from two hypotheses, that the architecture is mismatched (bidirectional attention over the transcript should beat causal) and that the pretraining distribution is mismatched (transcript-like pretraining should help). After the first round of experiments and their re-run under the fixed training loop (2026-10-05), those two are better asked as three questions, in the order of how much evidence each has. The focus from 2026-10-28 is the third.
+**1. Where should the parameters go: the encoder or the decoder?** For a fixed parameter budget, is a large encoder with
+a small decoder better than the reverse, and how does either compare with a decoder-only model of the same size? Tested
+with a grid of T5Gemma 2 encoders and decoders in different size combinations, against the Gemma 3 decoder-only models
+they were adapted from and decoder-only models from other families.
 
-**1. Transcribed text (deferred).** Models are pretrained on written text; the input here is disfluent transcribed speech, where fillers, repairs and repetition carry signal and recognition errors are systematic. Does training on transcript-like text help? What exists so far is a small adaptation stage on transcript text before the fine-tune: it was worth +0.009 macro-F1 to a 1B decoder, nothing to a 270M decoder, and +0.027 to +0.034 to the stitched encoder arms (gold = teacher, clean), and every arm's clean-to-messy drop is measured on the benchmark but never isolated as a training variable. The proper test, a transcript-pretrained checkpoint against a written-text one at matched size and data, has not been run and is deferred.
+**2. How do you join an encoder to a decoder it was never trained with?** Useful pairings rarely come ready-made, so the
+parts have to be joined after the fact. Three joins are compared, each against the decoder on its own:
 
-**2. Bidirectional attention with the same weights (parked; trend from abandoned runs).** Take a causal decoder and only change the mask, so the prompt is read bidirectionally and the answer causally (the prefix-LM arm, E2). All of this question's runs were trained under the DDP loop that never synchronised gradients (found 2026-09-28; each rank trained its own replica on half the data at half the batch) and are abandoned, not re-run, so their numbers are a trend from matched buggy pairs and are reported only as that: the mask flip alone cost 0.014 on answers and 0.052 on the zero-shot slice against the causal control; an adaptation stage on transcript text closed the answer gap (E2++ ties E1+) and gave a small evidence lead (+0.020 F1), with zero-shot still 0.023 behind. Direction consistent across three arms, strength unknown until a re-run under the fixed loop, which is not scheduled.
+- **Fitted linear map.** One T5Gemma 2 encoder is paired with a T5Gemma 2 decoder of another size. A linear map, fitted
+  in closed form by ridge regression, carries the new encoder's states into the space the decoder expects, and then
+  trains with the rest of the model.
+- **Soft tokens.** A T5Gemma 2 encoder feeds a decoder-only Gemma 3. A fitted linear map turns each encoder state into
+  an input embedding, which the decoder reads in place of the prompt's tokens.
+- **Merged attention.** A decoder-only Gemma 3 reads the encoder's states through its own attention at every layer, the
+  way a T5Gemma 2 decoder does, with no new attention weights.
 
-**3. Encoder-decoder or decoder-only, and where the parameters go (the focus).** For a long input and a short structured output, is a model with a separate encoder that reads the whole transcript better than a decoder-only model of the same size? If so, is it the encoder or the decoder that should get the capacity? And can an encoder from one model be married to a decoder from another? This is where the project has sound results, all under the fixed loop, one seed per cell, reported under two golds (see "What the benchmark can and cannot say" below):
+The second and third joins can be preceded by an **adaptation stage**: continued training on unlabelled transcript
+text (about 446 million tokens seen), in which the decoder learns to read the encoder. That text is outside v1's
+labelled data and outside v2's validation and benchmark episodes; 575 of v2's 6,000 episodes, all in its training
+split, are in it.
 
-- *Matched size.* The native encoder-decoders lead the decoders they were adapted from (1b-1b over Gemma 3 1B by 0.097 on answers, 0.198 on zero-shot, 0.101 on evidence F1; the 270m pair by 0.201 / 0.168 / 0.269), with the confound that the T5Gemma 2 encoders had Google's own adaptation pretraining. Against cross-family decoders of the same size, which carry no such confound, the 1b-1b still leads: Hunyuan-1.8B by 0.021 / 0.067 / 0.032 and Qwen2.5-1.5B by 0.044 / 0.073 / 0.074. Under Opus's gold the answer lead over Hunyuan vanishes and the zero-shot and evidence leads stay, so the robust part is transfer to new questions and locating evidence.
-- *What a decoder needs to catch up.* Gemma 3 4B (0.804 / 0.690) and SmolLM3-3B (0.800 / 0.691) are level with the 2B native pair (0.795 / 0.686): about twice the parameters, at the label-noise ceiling of the seen-question cell.
-- *Where the capacity goes: the encoder.* In a grid of the same T5Gemma 2 encoders and decoders in every combination, growing the encoder from 270m to 1b recovers four fifths of the gap between the small and the large native pair on answers and evidence and two thirds on zero-shot; growing the decoder recovers a sixth. A 4B encoder with a 270M decoder (0.803 / 0.683) equals the 4B decoder alone (0.804 / 0.690) on answers and evidence with a fifteenth of the decoder, while a 270M encoder with a 4B decoder lands at 0.759 / 0.562. Zero-shot transfer travels with the encoder.
-- *Marrying encoders to decoders.* A regression-fitted stitch joins a native encoder to a different native decoder with almost nothing lost (the grid above). Stitching a native encoder into a raw decoder-only model as soft tokens is nearly neutral in front of a 1B decoder that can already read the transcript (+0.015 to +0.036 on answers, nothing on zero-shot) and decisive in front of a 270M decoder that cannot: +0.159 / +0.128 / +0.250 with a 270m encoder, and a 4b encoder lifts that 270M decoder to 0.790 / 0.657, the level of the 2B native pair. The native stitch keeps a zero-shot lead over the soft-token one at the same sizes (0.112 at 1b), closing to 0.026 at 4b.
-- *Transfer to a public legal task (measured, analysis pending).* The same grid was trained on ECtHR violation questions (ten articles, two held out; `experiments/2026-10-28-transfer-grid/`). The trained articles score 0.862 to 0.880 macro-F1 for every arm, within the ±0.009 resolution; on the two held-out articles the decoder-only arms read 0.556 / 0.655 / 0.741 at 270M / 1B / 4B, the native pairs 0.587 and 0.618, the equal-size stitches 0.620 (1b encoder, 270M decoder) and 0.555 (270m encoder, 1B decoder), and the two stitches with a 4b component 0.473 and 0.465 against a 0.474 floor. One seed, two held-out articles. What these numbers say about where capacity goes is not yet settled; the record lists the open confounds and the measurements that would separate them, and the analysis is pending.
+**3. How much of the encoder's output does the decoder need, and what does the model cost to serve?** Tested by line
+pooling, where the decoder reads one vector per transcript line instead of one per token, and by timing generation
+against a decoder-only model on the same engine.
 
-The evidence behind the four points, as tables. Gold = teacher on the clean variant unless a column says Opus; "zero-shot" is the no-twin held-out slice (`cell=unseen_q_no_twin`); every number is read from the run's `metrics.json`; one seed per cell.
+## What has been run so far (2026-12-08)
 
-*Matched size: encoder-decoder minus decoder, at the same parameter count.* The same-family rows carry the T5Gemma 2 adaptation-pretraining confound; the cross-family rows do not.
+### Datasets
 
-| Comparison | Answers | Zero-shot | Evidence F1 | Opus: answers | Opus: zero-shot | Opus: evidence |
-|---|---|---|---|---|---|---|
-| native 1b-1b vs Gemma 3 1B (same family) | +0.097 | +0.198 | +0.101 | +0.083 | +0.072 | +0.068 |
-| native 270m-270m vs Gemma 3 270M (same family) | +0.201 | +0.169 | +0.269 | +0.102 | +0.058 | +0.182 |
-| native 1b-1b vs Hunyuan-1.8B (cross-family) | +0.020 | +0.067 | +0.032 | +0.009 | +0.033 | +0.016 |
-| native 1b-1b vs Qwen2.5-1.5B (cross-family) | +0.043 | +0.073 | +0.074 | +0.040 | +0.052 | +0.046 |
-
-*What a decoder needs to catch up: about twice the parameters.* All three sit at the label-noise ceiling of the seen-question cell, so the teacher-gold differences are compressed.
-
-| Arm | Parameters | Answers | Zero-shot | Evidence F1 | Opus: answers | Opus: zero-shot |
-|---|---|---|---|---|---|---|
-| native 1b-1b | 2.1B | 0.795 | 0.686 | 0.724 | 0.507 | 0.356 |
-| SmolLM3-3B | 3.1B | 0.800 | 0.691 | 0.724 | 0.518 | 0.366 |
-| Gemma 3 4B | 3.9B | 0.804 | 0.690 | 0.729 | 0.526 | 0.407 |
-
-*Where the capacity goes, encoder fixed and the decoder varied.* The same T5Gemma 2 encoders and decoders; a stitch is a regression-fitted affine map joining a native encoder to a different native decoder.
-
-| Encoder | Decoder | Answers | Zero-shot | Evidence F1 | Arm |
-|---|---|---|---|---|---|
-| 270m | 270m | 0.731 | 0.540 | 0.670 | native pair, `e4-t5gemma2-270m-270m` |
-| 270m | 1B | 0.742 | 0.565 | 0.677 | stitch, `e4mm-270m-enc-1b-dec` |
-| 270m | 4B | 0.759 | 0.562 | 0.689 | stitch, `e4mm-270m-enc-4b-dec` |
-| 1b | 270m | 0.781 | 0.641 | 0.713 | stitch, `e4mm-1b-enc-270m-dec` |
-| 1b | 1B | 0.795 | 0.686 | 0.724 | native pair, `e4-t5gemma2-1b-1b` |
-| 1b | 4B | not run | | | waits on rented hardware |
-| 4b | 270m | 0.803 | 0.683 | 0.725 | stitch, `e4mm-4b-enc-270m-dec` |
-| 4b | 1B | not run | | | waits on rented hardware |
-| 4b | 4B | not run | | | waits on rented hardware |
-
-*Where the capacity goes, decoder fixed and the encoder varied.* The last row is the decoder-only reference at the top size.
-
-| Decoder | Encoder | Answers | Zero-shot | Evidence F1 | Arm |
-|---|---|---|---|---|---|
-| 270m | 270m | 0.731 | 0.540 | 0.670 | native pair, `e4-t5gemma2-270m-270m` |
-| 270m | 1b | 0.781 | 0.641 | 0.713 | stitch, `e4mm-1b-enc-270m-dec` |
-| 270m | 4b | 0.803 | 0.683 | 0.725 | stitch, `e4mm-4b-enc-270m-dec` |
-| 1B | 270m | 0.742 | 0.565 | 0.677 | stitch, `e4mm-270m-enc-1b-dec` |
-| 1B | 1b | 0.795 | 0.686 | 0.724 | native pair, `e4-t5gemma2-1b-1b` |
-| 1B | 4b | not run | | | waits on rented hardware |
-| 4B | 270m | 0.759 | 0.562 | 0.689 | stitch, `e4mm-270m-enc-4b-dec` |
-| 4B | 1b | not run | | | waits on rented hardware |
-| 4B | 4b | not run | | | waits on rented hardware |
-| 4B | none | 0.804 | 0.690 | 0.729 | decoder only, `e1-gemma3-4b-pt` |
-
-Of the gap between the two native pairs (+0.064 answers, +0.146 zero-shot, +0.053 evidence F1), growing the encoder from 270m to 1b recovers 0.79, 0.69 and 0.80; growing the decoder from 270m to 1B recovers 0.17, 0.17 and 0.13. At the 4B step the encoder side buys +0.021 on answers and +0.042 on zero-shot over the 1b encoder, the decoder side +0.017 and −0.004 over the 1B decoder.
-
-*Marrying encoders to decoders.* A native encoder stitched as soft tokens into a raw decoder-only model (E5-soft-tokens++, with the adaptation stage), each against its decoder alone after the same stage; the native-to-native stitches at the same sizes for comparison.
-
-| Arm | Answers | Zero-shot | Evidence F1 | vs its decoder alone (answers / zero-shot / evidence) |
+| Dataset | Content | Questions | Benchmark | Gold labels |
 |---|---|---|---|---|
-| Gemma 3 1B decoder alone (E1++) | 0.707 | 0.507 | 0.628 |  |
-| 1b encoder → 1B decoder, soft tokens (E5-soft-tokens++) | 0.742 | 0.505 | 0.695 | +0.036 / -0.001 / +0.068 |
-| Gemma 3 270M decoder alone (E1++) | 0.528 | 0.359 | 0.400 |  |
-| 270m encoder → 270M decoder, soft tokens (E5-soft-tokens++) | 0.687 | 0.486 | 0.650 | +0.159 / +0.128 / +0.250 |
-| 1b encoder → 270M decoder, soft tokens (E5-soft-tokens++) | 0.747 | 0.530 | 0.687 | +0.219 / +0.171 / +0.288 |
-| 4b encoder → 270M decoder, soft tokens (E5-soft-tokens++) | 0.790 | 0.657 | 0.710 | +0.262 / +0.299 / +0.310 |
-| native 1B encoder + 270M decoder, stitch | 0.781 | 0.641 | 0.713 |  |
-| native 4B encoder + 270M decoder, stitch | 0.803 | 0.683 | 0.725 |  |
+| **v1**, compliance-style | 3,508 conversations from four public corpora (AppTek, Taskmaster, ACI-Bench, SPoRC) | 256; 51 held out of training, 31 of them with no reworded twin among the trained ones | 20,700 pairs, 17,520 with a clean transcript | LLM labellers; a second labeller on 4,012 selected pairs |
+| **v2**, long podcasts | 6,000 SPoRC episodes of real ASR in four length bands up to 16k tokens | 44; 12 held out | 52,800 pairs | One LLM labeller throughout |
+| **ECtHR**, outside check | European Court of Human Rights cases from LexGLUE (written text, not transcripts) | 10 Convention articles; 2 held out | 10,000 pairs | The dataset's own |
 
-The native stitch keeps a zero-shot lead over the soft-token one at the same sizes: 0.112 with the 1b encoder, 0.026 with the 4b.
+How to read the tables below. Scores are macro-F1 of the answer, except evidence, which is the F1 of the cited line
+numbers.
 
-What this says, at the strength the data supports: for a long-input, short-output task the capacity belongs in the component that reads the input, and a dedicated bidirectionally pretrained encoder is the cheapest way to provide it; a decoder-only model can match it by being about twice as large. What it does not yet say: whether the gains are the encoder's bidirectionality or its pretraining (question 2 would separate them, and is parked), whether they hold beyond one seed, and whether they hold at 4b-4b and above, which waits on rented hardware.
+- **v1:** all answers / new questions (held out, no reworded twin) / evidence, on clean transcripts. Predicting each
+  question's most common answer scores 0.569 on all answers and 0.582 on new questions.
+- **v2:** trained questions / held-out questions. The same predictor scores 0.240 and 0.102.
+- **ECtHR:** the two held-out articles; the floor is 0.474.
+- **Size:** the parameters that train, from each run's log. A released T5Gemma 2 pair shares one embedding table
+  between its encoder and decoder, so it is smaller than two Gemma 3 models of the same name. The released pairs and
+  Gemma 3 4B also carry a frozen image tower of 0.42B that these text-only runs never use; it is not counted.
 
-## Design — the experiments
+Run names: `e1` is a decoder-only model, `e4` a T5Gemma 2 pair as released, `e4mm` a mixed pair, `e4pooled` the
+line-pooling run, `e5` a decoder-only model given an encoder, and `pp` marks the adaptation stage. The v2 and ECtHR
+runs of a model add `-v2` or `-ecthr` to its name. In the merged-attention names, `fitted` and `learned` say how the
+linear map starts; all five follow the adaptation stage although their names carry no `pp`.
 
-Seven trained designs were considered; the rows map to the questions above as E2 and E3 to question 2, E4, E5-soft-tokens, E5-merged-attention and E6 to question 3, and every "+" or "++" variant to question 1. (A frontier API baseline, E0, was planned and withdrawn on 2026-09-29: the benchmark's gold labels came partly from the same model family, so no fair comparison was possible; its record stays under `experiments/` as history.) The original arms come from one model family, Qwen3, so that an arm differs from the control in exactly one thing: the attention mask, or the architecture built from the same weights. The native encoder-decoders (E4), the hybrids (E6) and the stitched designs (E4-mix-and-match, E5-soft-tokens) come from the Gemma 3 and T5Gemma 2 family, each with a decoder-only control from the same family under the same recipe, and three cross-family decoders serve as matched controls. Every arm runs at about 1.7B first (full fine-tuning fits one GPU), then larger sizes for the arms that survive; same data, same split, same `<n>: <role>: <text>` rendering, loss on the answer only with zero prompt loss, a 32k sequence length for the Qwen arms and a 16k cap for the Gemma-family arms. Verdicts come from a literature review (2026-09-10); results are `TBD` until a run produces them and are recorded per run in `experiments/`.
+### Question 1: where the parameters go
 
-| # | Design | Models | Status |
+| Run | Encoder | Decoder | Size | v1 | v2 | ECtHR |
+|---|---|---|---|---|---|---|
+| `e1-gemma3-270m` | none | Gemma 3 270M | 0.27B | 0.530 / 0.372 / 0.401 | 0.441 / 0.247 | 0.556 |
+| `e1-gemma3-1b-pt` | none | Gemma 3 1B | 1.00B | 0.698 / 0.488 / 0.623 | 0.638 / 0.297 | 0.655 |
+| `e1-gemma3-4b-pt` | none | Gemma 3 4B | 3.88B | 0.804 / 0.690 / 0.729 | 0.732 / 0.383 | 0.741 |
+| `e4-t5gemma2-270m-270m` | 270M | 270M, as released | 0.37B | 0.731 / 0.540 / 0.670 | 0.695 / 0.270 | 0.587 |
+| `e4mm-1b-enc-270m-dec` | 1B | 270M, fitted map | 1.27B | 0.781 / 0.641 / 0.713 | 0.732 / 0.317 | 0.620 |
+| `e4mm-270m-enc-1b-dec` | 270M | 1B, fitted map | 1.27B | 0.742 / 0.565 / 0.677 | 0.704 / 0.222 | 0.555 |
+| `e4-t5gemma2-1b-1b` | 1B | 1B, as released | 1.70B | 0.795 / 0.686 / 0.724 | 0.747 / 0.394 | 0.618 |
+| `e4mm-4b-enc-270m-dec` | 4B | 270M, fitted map | 4.15B | 0.803 / 0.683 / 0.725 | 0.747 / 0.318 | 0.465 |
+| `e4mm-270m-enc-4b-dec` | 270M | 4B, fitted map | 4.15B | 0.759 / 0.562 / 0.689 | 0.710 / 0.237 | 0.473 |
+| `e1-qwen2.5-1.5b` | none | Qwen2.5 1.5B | 1.54B | 0.751 / 0.613 / 0.650 | not run | not run |
+| `e1-hunyuan-1.8b` | none | Hunyuan 1.8B | 1.79B | 0.774 / 0.619 / 0.692 | not run | not run |
+| `e1-smollm3-3b-base` | none | SmolLM3 3B | 3.08B | 0.800 / 0.691 / 0.724 | not run | not run |
+
+What it says so far:
+
+- **At equal size the encoder-heavy pair beats the decoder-heavy one.** At 1.27B this holds on v1 and v2, on
+  trained and on new questions, and on ECtHR's held-out articles. At 4.15B it holds on v1 and v2; on ECtHR both
+  pairs sit at the floor.
+- **A 4B encoder with a 270M decoder matches the 4B decoder-only model on v1 and on v2's trained questions.** It does
+  not on new questions in v2 or ECtHR, where the 4B decoder-only model is ahead.
+- **The released 1B+1B pair (1.70B) is level with decoder-only models of 3.08B and 3.88B** on v1, and with the 3.88B
+  one on v2. On v1 it is ahead of both other-family decoders near its own size. On ECtHR's held-out articles it is
+  behind both Gemma 3 1B and Gemma 3 4B (0.618 against 0.655 and 0.741).
+- The released pairs had adaptation pretraining that the Gemma 3 decoders did not, so a pair-against-decoder gap mixes
+  architecture with pretraining. The grid's own comparisons do not: every cell is built from T5Gemma 2 parts.
+
+Not yet run: second seeds; the pairs that put a 4B part beside a 1B or 4B part (configured); the other-family decoders
+on v2.
+
+Records: [v1 runs](experiments/2026-09-28-rerun-under-the-fixed-loop/README.md),
+[released 1B+1B pair](experiments/2026-09-15-e4-t5gemma2-1b-1b-native-pair/README.md),
+[mixed pairs](experiments/2026-09-23-e4-mix-and-match/README.md),
+[4B mixed pairs](experiments/2026-09-24-e4-mix-and-match-4b/README.md),
+[SmolLM3](experiments/2026-09-19-e1-smollm3-3b-base/README.md),
+[v2](experiments/2026-10-31-v2-long-podcast/README.md),
+[ECtHR](experiments/2026-10-28-transfer-grid/README.md).
+
+### Question 2: joining an encoder to a decoder
+
+The fitted linear map is the four `e4mm` rows above. The other two joins put a T5Gemma 2 encoder in front of a
+decoder-only Gemma 3. Their control is that decoder on its own: on v1, after the same adaptation stage; on v2, without
+it (the `e1` rows above), because the v2 control after the stage has not been run.
+
+| Run | Encoder into decoder | Stage | v1 | v2 |
+|---|---|---|---|---|
+| `e1pp-gemma3-270m` | none, Gemma 3 270M alone | yes | 0.528 / 0.359 / 0.400 | not run |
+| `e1pp-gemma3-1b-pt` | none, Gemma 3 1B alone | yes | 0.707 / 0.507 / 0.628 | not run |
+| **Soft tokens** | | | | |
+| `e5-soft-tokens-t5gemma2-270m-enc-gemma3-1b` | 270M into Gemma 3 1B | no | 0.694 / 0.452 / 0.646 | not run |
+| `e5-soft-tokens-t5gemma2-1b-enc-gemma3-1b` | 1B into Gemma 3 1B | no | 0.708 / 0.494 / 0.651 | not run |
+| `e5-soft-tokens-pp-t5gemma2-270m-enc-gemma3-1b` | 270M into Gemma 3 1B | yes | 0.721 / 0.500 / 0.668 | not run |
+| `e5-soft-tokens-pp-t5gemma2-1b-enc-gemma3-1b` | 1B into Gemma 3 1B | yes | 0.742 / 0.505 / 0.695 | 0.706 / 0.190 |
+| `e5-soft-tokens-pp-t5gemma2-270m-enc-gemma3-270m` | 270M into Gemma 3 270M | yes | 0.687 / 0.486 / 0.650 | 0.656 / 0.170 |
+| `e5-soft-tokens-pp-t5gemma2-1b-enc-gemma3-270m` | 1B into Gemma 3 270M | yes | 0.747 / 0.530 / 0.687 | not run |
+| `e5-soft-tokens-pp-t5gemma2-4b-enc-gemma3-270m` | 4B into Gemma 3 270M | yes | 0.790 / 0.657 / 0.710 | not run |
+| **Merged attention** | | | | |
+| `e5-merged-attention-fitted-t5gemma2-270m-enc-gemma3-270m-v2` | 270M into Gemma 3 270M | yes | not run | 0.675 / 0.183 |
+| `e5-merged-attention-learned-t5gemma2-270m-enc-gemma3-270m-v2` | the same, map learned from a fresh start | yes | not run | 0.607 / 0.105 |
+| `e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-270m-v2` | 1B into Gemma 3 270M | yes | not run | 0.732 / 0.164 |
+| `e5-merged-attention-fitted-t5gemma2-4b-enc-gemma3-270m-v2` | 4B into Gemma 3 270M | yes | not run | 0.748 / 0.262 |
+| `e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-1b-v2` | 1B into Gemma 3 1B | yes | not run | 0.736 / 0.350 |
+
+What it says so far:
+
+- **The fitted linear map works with no adaptation stage.** The mixed pairs train directly in the fine-tune. On v1 and on v2's
+  trained questions they score in line with the size of their encoder; on v2's held-out questions the 4B encoder adds
+  nothing over the 1B (0.318 against 0.317), and on ECtHR the 4B-encoder pair is at the floor. What the map itself costs
+  is not isolated, because each mixed pair also differs from the released pairs in size.
+- **Soft tokens need the adaptation stage.** Without it they add nothing to the answers of Gemma 3 1B alone on v1
+  (0.708 / 0.494 against 0.698 / 0.488 with the 1B encoder); evidence is 0.028 higher (0.651 against 0.623).
+- **With the stage, soft tokens help most where the decoder is weakest.** On v1 a 4B encoder lifts Gemma 3 270M from
+  0.528 / 0.359 to 0.790 / 0.657. In front of Gemma 3 1B the gain on answers is small, with none on new questions
+  (0.742 / 0.505 against 0.707 / 0.507); evidence gains more (0.695 against 0.628).
+- **On v2 both joins learn the trained questions and mostly fail on held-out ones.** Only merged attention into Gemma 3
+  1B is clearly ahead of its decoder there (0.350 against 0.297). The 4B encoder into Gemma 3 270M is 0.015 ahead (0.262
+  against 0.247) and the others are below theirs. All are below the T5Gemma 2 pairs of the same sizes.
+- **Starting the map from a fit matters.** With merged attention the fitted start ends ahead of the learned one on both
+  cells.
+
+Not yet run: merged attention on v1; the v2 decoder-only controls after the adaptation stage; soft tokens on v2 at the
+other sizes. Until the first two exist, the two joins are compared on v2 only and against a control that differs by the
+stage as well as the encoder.
+
+Records: soft tokens on v1, [270M encoder](experiments/2026-09-25-e5-soft-tokens-t5gemma2-270m-enc-gemma3-1b/README.md),
+[1B encoder](experiments/2026-09-26-e5-soft-tokens-t5gemma2-1b-enc-gemma3-1b/README.md), with the stage
+([1B](experiments/2026-09-26-e5-soft-tokens-pp-adaptation-t5gemma2-1b-enc-gemma3-1b/README.md),
+[270M](experiments/2026-09-27-e5-soft-tokens-pp-adaptation-t5gemma2-270m-enc-gemma3-1b/README.md)), and
+[into Gemma 3 270M](experiments/2026-09-28-e5-soft-tokens-pp-encoder-axis-gemma3-270m/README.md);
+[soft tokens on v2](experiments/2026-11-16-e5-soft-tokens-v2/README.md); merged attention,
+[pilot](experiments/2026-11-06-e5-merged-attention-pilot/README.md),
+[1B](experiments/2026-11-16-e5-merged-attention-1b/README.md) and
+[larger encoders](experiments/2026-11-16-e5-merged-attention-mm/README.md).
+
+### Question 3: how much the decoder needs, and the cost
+
+`e4pooled-t5gemma2-1b-1b` is the released 1B+1B pair with its decoder reading one vector per transcript line. Line
+numbers, the question and the answer definitions keep one position per token. The decoder's memory is about 4 times
+shorter on v1 and 5 times shorter on v2 (median).
+
+| | Pooled 1B+1B | Released 1B+1B | Gemma 3 1B alone |
 |---|---|---|---|
-| E1 | **Causal SFT.** Standard decoder fine-tuning, causal attention, loss on the answer only. A "+" marks an adaptation stage on transcript text before the fine-tune, "++" one with more data (E1+, and E2+ / E2++ under E2) | Qwen3-1.7B-Base (full FT, the original control); the Gemma 3 decoders the native E4 encoder-decoders were adapted from, Gemma 3 270M, 1B PT and 4B PT (full FT, the E4 pairs' controls); cross-family matched controls Qwen2.5-1.5B, Hunyuan-1.8B and SmolLM3-3B-Base (full FT); E1+ = Qwen3-1.7B after a causal adaptation stage on the training transcripts; Gemma 3 12B PT configured for rented hardware as the top of the decoder-scaling curve | Run. **The Qwen3 and E1+ numbers come from runs with a bug (DDP never synchronised gradients: half the data at batch 16; 2026-09-28 audit) and are not being re-run; the Gemma 3 270M, 1B and 1B E1++ numbers and the Qwen2.5 and Hunyuan numbers are re-runs under the fixed loop; 4B and SmolLM3 trained under FSDP and are sound** ([record](experiments/2026-09-28-rerun-under-the-fixed-loop/README.md)). Gold = teacher clean macro-F1 / no-twin unseen-question macro-F1, then the same under gold = opus: Qwen3-1.7B 0.759 / 0.675, Opus 0.471 / 0.337; Gemma 3 270M 0.530 / 0.372, Opus 0.345 / 0.255 (re-run 2026-09-28; the abandoned predecessor 0.449 / 0.322, Opus 0.325 / 0.224); 1B 0.698 / 0.488, Opus 0.425 / 0.284 (re-run 2026-09-28; the abandoned predecessor 0.669 / 0.482, Opus 0.406 / 0.287); 4B 0.804 / 0.690, Opus 0.526 / 0.407, the only Gemma 3 decoder above the no-twin majority floor (0.582) on unseen questions, the re-run 1B and 270M sit below it; Qwen2.5-1.5B 0.751 / 0.613, Opus 0.467 / 0.304 (re-run 2026-10-02; the abandoned predecessor 0.725 / 0.558, Opus 0.438 / 0.241); Hunyuan-1.8B 0.774 / 0.619, Opus 0.498 / 0.323 (re-run 2026-10-02; the abandoned predecessor 0.754 / 0.595, Opus 0.470 / 0.295); SmolLM3-3B 0.800 / 0.691, Opus 0.518 / 0.366; E1+ 0.760 / 0.671, Opus 0.483 / 0.349, within 0.005 of E1 on the teacher gold; Gemma 3 1B E1++ (a continuation-adaptation stage on outside transcript text, then the fine-tune; re-run under the fixed loop 2026-09-30) 0.707 / 0.507, Opus 0.423 / 0.282, against its E1 control's 0.698 / 0.488 and 0.425 / 0.284: +0.009 on answers and +0.019 on zero-shot under the teacher gold, level under Opus's; Gemma 3 270M E1++ (new, 2026-10-02) 0.528 / 0.359, Opus 0.349 / 0.272, level with its E1 control (0.530 / 0.372) on every headline number: the stage is worth nothing to the 270M decoder. |
-| E2 | **Prefix-LM SFT.** Same as E1 with bidirectional attention over the prompt, causal over the answer | The Qwen3 E1 checkpoints (base, + and ++), same everything, mask only | Run. **Run had bugs, so don't trust these results fully: the DDP loop never synchronised gradients (half the data at batch 16; 2026-09-28 audit); the E1-against-E2 comparison stays matched, the absolute numbers do not; not re-run.** The cleanest test of hypothesis 1: a causal-pretrained decoder given bidirectional input attention at fine-tuning gained 2.3 to 6.4 points at 1B to 8B and beat a full encoder-decoder (arXiv 2510.26622). Needs FlexAttention (FlashAttention-2 cannot express the mask) and gives up KV sharing across the questions asked of one call. |
-| E3 | **Encoder-decoder built by our own adaptation of a decoder-only model.** The base decoder's layers as a bidirectional encoder, new cross-attention in the decoder, an adaptation stage on transcript text, then the fine-tune with the decoder reading only the encoder | Qwen3-1.7B-Base by the T5Gemma recipe: encoder and decoder both from the same weights, cross-attention initialised from self-attention, 661 M adaptation tokens (`src/train/encdec.py`) | **This arm trained under FSDP and its numbers stand; the E1 control it trails is a buggy DDP run that is not being re-run, so the gap is against an under-trained control.** Run (2026-09-15): trailed E1 by 0.35 in validation loss from the start and closed at E1's rate, stopped at step 620 without a benchmark. The adaptation converged; the transfer did not. A budget result (661 M tokens against the ~2 T behind a native model), not a verdict on the idea. |
-| E4 | **Native encoder-decoder.** T5Gemma 2 fine-tuned as shipped; the decoder reads the encoder's states through merged self-attention at every layer (no separate cross-attention weights). **E4-mix-and-match**: one native encoder with a different native decoder, joined by a regression-fitted affine stitch on the encoder output (`src/train/stitched.py`) | T5Gemma 2 270m-270m and 1b-1b, each against the Gemma 3 decoder it was adapted from under the E1 recipe; mix-and-match at 1B/270M both ways and 4B/270M both ways (the 4B arms under FSDP); a 4B encoder + 1B decoder arm and its mirror (1B encoder + 4B decoder) are configured and wait on rented hardware (each about 1 GB per card over what fits here without freezing the embedding tables); 4b-4b on rented hardware | Run. **The 1b-1b, 270m-270m and both 1B/270M mix-and-match arms are re-runs under the fixed loop; the 4B mix-and-match arms trained under FSDP and are sound; their outputs were generated before the BUG-2 fix to the generation backends, and on the exposed rows (encoder length 1 mod 32) 1.1% and 1.2% of their clean outputs are unparseable against 0.8% elsewhere, where the abandoned native runs showed 10% against 1%; no large excess of format failures, so, with the effect on parseable answers unmeasured without a paired regeneration, their numbers are reported as they stand** ([record](experiments/2026-09-28-rerun-under-the-fixed-loop/README.md)). Pairs, gold = teacher clean macro-F1 / no-twin unseen-question macro-F1, then gold = opus: 1b-1b 0.795 / 0.686, Opus 0.507 / 0.356 (re-run 2026-09-29; the abandoned predecessor 0.767 / 0.665, Opus 0.489 / 0.347) against Gemma 3 1B 0.698 / 0.488, Opus 0.425 / 0.284 (re-run); 270m-270m 0.731 / 0.540, Opus 0.447 / 0.314 (re-run 2026-09-29; the abandoned predecessor 0.683 / 0.482, Opus 0.419 / 0.270) against Gemma 3 270M 0.530 / 0.372, Opus 0.345 / 0.255 (re-run); confound accepted, architecture plus Google's adaptation tokens. Mix-and-match: 270M encoder + 1B decoder 0.742 / 0.565, Opus 0.471 / 0.317 (re-run 2026-09-29; the abandoned predecessor 0.694 / 0.490, Opus 0.434 / 0.320); 1B encoder + 270M decoder 0.781 / 0.641, Opus 0.488 / 0.309 (re-run 2026-09-29; the abandoned predecessor 0.750 / 0.622, Opus 0.464 / 0.310); 4B encoder + 270M decoder 0.803 / 0.683, Opus 0.516 / 0.370, level with the Gemma 3 4B decoder (0.804 / 0.690, Opus 0.526 / 0.407) on the teacher gold, answers and evidence (0.725 against 0.729), and 0.01 to 0.04 behind it under Opus's; 270M encoder + 4B decoder 0.759 / 0.562, Opus 0.488 / 0.319, below the 1b-1b on unseen questions at twice its size. The two sound larger decoders, Gemma 3 4B and SmolLM3-3B, are level with the fixed-loop 1b-1b (within 0.011 macro-F1 and 0.005 evidence F1) and behind it on the clean complaint and vulnerability families, so nothing here says decoder size overrides the architecture. The 1B grid with all four cells sound (teacher, clean macro-F1): 270m-270m 0.731, 270M encoder + 1B decoder 0.742, 1B encoder + 270M decoder 0.781, 1b-1b 0.795; the encoder recovers four fifths of the margin on answers and evidence and two thirds on zero-shot, the decoder about a sixth. The 1B → 4B step adds +0.021 on the encoder side and +0.017 on the decoder side on answers, and +0.042 against −0.004 on no-twin zero-shot: at equal parameter count the encoder-heavy arm wins and zero-shot question transfer travels with the encoder (no-twin 0.683 with the 4B encoder against 0.562 with the 4B decoder). One seed per cell. |
-| E5-soft-tokens | **Encoder stitched into a different decoder's embedding space.** A native encoder reads the prompt; a regression-fitted stitch maps each of its states into the embedding space of an unrelated decoder-only model, which reads them as input positions through its own self-attention, then the answer. No cross-attention, and the decoder is E1's exactly: the same-decoder test of an encoder in front | T5Gemma 2 270m encoder into Gemma 3 1B, control `e1-gemma3-1b-pt` | **Every E5-soft-tokens and E5-soft-tokens++ number here is from a run under the fixed loop (re-runs 2026-10-01 and 2026-10-02, new 270M-decoder arms 2026-10-02 to 2026-10-05); the abandoned predecessors' numbers are given in brackets, and the controls are the fixed E1 and E1++ runs.** Run (first 2026-09-26, re-run 2026-10-01 and 2026-10-02), two encoders behind the same decoder. Gold = teacher clean macro-F1 / no-twin unseen-question macro-F1, then gold = opus: 1b encoder (re-run under the fixed loop 2026-10-01; the abandoned predecessor scored 0.668 / 0.465) 0.708 / 0.494, Opus 0.428 / 0.275, evidence F1 0.651, against the fixed control's 0.698 / 0.488, Opus 0.425 / 0.284, evidence 0.623: +0.010 on answers, +0.028 on evidence, level on zero-shot; 270m encoder (re-run 2026-10-02; the abandoned predecessor scored 0.653 / 0.452) 0.694 / 0.452, Opus 0.429 / 0.268, evidence 0.646: level on answers (−0.004), 0.036 behind on zero-shot, +0.024 on evidence. With the decoder held at E1's and made to read the encoder, a causal decoder given an encoder as soft tokens recovers its own performance on answers plus an evidence gain, and the larger encoder's extra buys zero-shot (+0.042 no-twin over the 270m); the same 1b encoder behind a native T5Gemma decoder scores 0.781 / 0.641 (re-run). With a continuation-adaptation stage on outside transcript text first (E5-soft-tokens++, re-run under the fixed loop 2026-10-01; the abandoned predecessor scored 0.694 / 0.478), the 1b-encoder arm scores 0.742 / 0.505, Opus 0.466 / 0.296, evidence F1 0.695, against 0.707 / 0.507, Opus 0.423 / 0.282, evidence 0.628 for the decoder after the identical stage with the prefix as tokens (E1++, also re-run): +0.036 on answers and +0.068 on evidence under the teacher gold, +0.043 under Opus's, level on no-twin zero-shot (−0.001), one seed. The stage is worth about four times as much to the stitched arm as to the decoder alone (+0.034 against +0.009 on answers, +0.045 against +0.005 on evidence, all four runs fixed), so the interface, not the encoder, was the bottleneck on trained questions and on evidence, and the adaptation stage is what opens it; for the 1b encoder it buys nothing on transfer to new questions, for the 270m encoder it buys +0.048 on no-twin, which only closes that arm's zero-shot deficit to the decoder (−0.036 to −0.007). The 270m encoder under the same stage (re-run 2026-10-01; the abandoned predecessor scored 0.666 / 0.448) scores 0.721 / 0.500, Opus 0.440 / 0.283, evidence F1 0.668: +0.015 on answers and +0.040 on evidence over E1++, level on no-twin (−0.007), so the encoder axis under the recipe reads 270m 0.721 / 0.500, 1b 0.742 / 0.505 at one decoder (+0.021 answers, +0.027 evidence, +0.006 zero-shot for the larger encoder); the 4b encoder's arm (about 4.9B parameters) does not fit the local cards under the shared recipe and waits for rented hardware. **The 270M-decoder column** (2026-10-03, new arms under the fixed loop): the 270m encoder into the Gemma 3 270M decoder with the same stage scores 0.687 / 0.486, Opus 0.441 / 0.293, evidence F1 0.650, against its E1++ 270M control's 0.528 / 0.359, Opus 0.349 / 0.272, evidence 0.400: +0.159 on answers, +0.128 on zero-shot and +0.250 on evidence under the teacher gold, ahead on every clean slice, the first E5-soft-tokens cell to beat its decoder on zero-shot; it sits 0.043 / 0.054 below the native 270m-270m (0.731 / 0.540) under the teacher gold and within 0.006 of it on answers under Opus's. The 1b encoder into the same decoder (2026-10-03) scores 0.747 / 0.530, Opus 0.466 / 0.276, evidence F1 0.687: +0.219 / +0.171 / +0.288 over the control, +0.060 / +0.043 / +0.038 over the 270m encoder, level with the same encoder into the 1B decoder (0.742 / 0.505) and 0.034 / 0.112 below the native 1B encoder + 270M decoder stitch (0.781 / 0.641); once an encoder is in front, a 270M decoder reads it as well as a 1B one, and the native stitch keeps the zero-shot lead. The 4b encoder into the same decoder (2026-10-05, FSDP) scores 0.790 / 0.657, Opus 0.508 / 0.350, evidence F1 0.710: +0.262 / +0.299 / +0.310 over the control and +0.043 / +0.128 / +0.023 over the 1b encoder, the largest encoder step on zero-shot in any E5-soft-tokens column (270m to 1b bought +0.043 here); it is 0.012 below the native 4B encoder + 270M decoder stitch (0.803 / 0.683), 0.014 below the Gemma 3 4B decoder (0.804 / 0.690) and level with the native 1b-1b (0.795 / 0.686) on answers. The column reads 270m 0.687, 1b 0.747, 4b 0.790 on answers and 0.486, 0.530, 0.657 on zero-shot: a 270M decoder with a 4b encoder in front reaches the level of a 2B native encoder-decoder. About 1.3× E1's compute per step: a fair test, not a cheaper model. |
-| E5-merged-attention | **Encoder read by a different decoder through merged attention.** A native T5Gemma 2 encoder reads the prompt; a decoder-only Gemma 3 reads it the way a T5Gemma 2 decoder does, each layer's own key and value projections applied to the encoder states as well as to its own positions (no rotary on encoder keys, no new attention weights), its sequence the answer only. One affine stitch on the encoder output, fresh and learned in an adaptation stage, or fitted onto Gemma 3's normalised layer inputs averaged over its layers and then learned (`src/train/merged.py`). Against E4-mix-and-match it changes the decoder's weights and training history, not the interface | T5Gemma 2 270m encoder + Gemma 3 270M decoder, learned against fitted stitch, as a pilot | Built and tested on CPU (equal to T5Gemma 2's own decoder given the same weights); pilot not yet run. Results: TBD |
-| E6 | **Hybrid: the decoder reads both the encoder's output and the raw prompt.** Native hybrid: T5Gemma 2 1b-1b with the decoder fed prompt then answer (its merged attention covers both paths, no new weights). Decoder-only + encoder: Gemma 3 1B fed the prompt as in E1 plus the T5Gemma 2 1b-1b encoder through new cross-attention gated shut at start (`src/train/hybrid.py`), and a frozen-decoder variant of it | Native hybrid against the 1b-1b; decoder-only + encoder against `e1-gemma3-1b-pt`, identical to it at step 0; the frozen-decoder variant built and held | Run. **Run had bugs, so don't trust these results fully: the DDP loop never synchronised gradients (half the data at batch 16; 2026-09-28 audit); not re-run; the comparisons are against the abandoned controls trained under the same bug.** Native hybrid (2026-09-21): lands on the 1b-1b's level, gold = teacher clean macro-F1 0.764 against 0.767 (Opus 0.488 against 0.489), evidence F1 0.704 against 0.703, at half the throughput and 0.024 below on no-twin unseen questions (0.641 against 0.665); the raw prompt adds nothing the encoder's states lack, and the decoder does not fall back to its own level. Decoder-only + encoder (2026-09-24): the gate never opened (about 1% for the whole run), validation identical to the control, benchmark 0.008 below it (0.661 against 0.669; Opus 0.399 against 0.406); a free decoder has no local incentive to read an encoder within a task fine-tune. Closest prior work: BERT-fused NMT, CALM, NVLM-H. |
+| v1: answers / new questions / evidence | 0.786 / 0.679 / 0.713 | 0.795 / 0.686 / 0.724 | 0.698 / 0.488 / 0.623 |
+| v2: trained / held-out | 0.728 / 0.395 | 0.747 / 0.394 | 0.638 / 0.297 |
+| v1 generation, GPU-seconds | 8,766 | 11,648 | not timed on this engine |
+| v2 generation, GPU-seconds, same engine | 16,592 | 20,598 | 17,982 |
 
-Order: E1 at 1.7B (which also settles the training stack and the evaluation pipeline); E2 against E1; E3 if E2 moved the metric; the E4 pairs; the E6 hybrids; E4-mix-and-match; E5-soft-tokens for the same-decoder question; scale the survivors. Question 1's proper test, E1 and the E4 pairs repeated from a checkpoint continued-pretrained on transcript text, is deferred; question 2's re-run under the fixed loop is not scheduled. Training uses every corpus on disk; the licence tracks decide what is released, not what a model sees. The data, its licence tracks and its provenance are recorded in [`data/DATASHEET.md`](data/DATASHEET.md), with the corpus survey in [`data/SURVEYSHEET.md`](data/SURVEYSHEET.md) and the transcript-synthesis recipes in [`data/SYNTHSHEET.md`](data/SYNTHSHEET.md).
+Gemma 3 1B's scores are from its original generation; its same-engine timing run scores 0.639 / 0.299 on v2.
 
-**What the benchmark can and cannot say (2026-09-29, D61).** Every result is reported under two golds and nothing else. **Gold = teacher** is the headline: the label the training labeller itself produced (qwen3.8 for general_qa, Sonnet for the vulnerability, complaint and end-of-discussion families), on all 17,520 clean and 20,700 messy benchmark pairs. It measures how well an arm learned its teacher, which is what the two hypotheses need (the arms are comparable with each other), and it is not absolute accuracy: predicting each question's majority answer without reading the transcript scores macro-F1 0.569 clean and 0.563 messy. **Gold = opus** is Opus's own label on the 4,012 pairs it labelled as a second, independent labeller (3,410 clean): the general_qa pairs where the teacher and a second local labeller disagreed and the family pairs the teacher called `fail`, a selected, hard subset whose numbers compare arms with each other and never with the teacher numbers (its majority floors on the clean pairs are 0.709 on Opus's own majority answer and 0.354 on the teacher's; 0.712 and 0.352 messy). Zero-shot transfer is read from the held-out questions without a twin in training (`cell=unseen_q_no_twin`, 2,160 clean pairs, majority floor 0.582; twenty of the 51 held-out questions are rewordings of trained ones, so the full held-out cell reads optimistic). No model that did not train on these labels can be compared fairly on either gold, which is why the API baseline was withdrawn. Numbers in this README are gold = teacher clean macro-F1 / no-twin unseen-question macro-F1, followed by the same under gold = opus; every results table also carries evidence F1, format validity and the messy variant. See `data/DATASHEET.md`, "Known limitations of the labelled data".
+What it says so far:
 
-Every arm is scored on the same benchmark: cases built from public call corpora, questions with explicit answer options and grading rules, labels produced by LLM labelling of real, unmodified calls (a labeller answers each question with evidence first; a separate LLM-as-a-judge step assesses label quality), each call in a clean and a messy variant where the corpus has both (17,520 of the 20,700 benchmark pairs: 11,000 AppTek pairs whose messy side is the corpus's real ASR, and 6,520 Taskmaster and ACI-Bench pairs whose messy side is generated by the ASR channel model; the podcast corpus is real-ASR only), so the cost of transcription noise is measured directly on shared pairs. The generator and its data format are documented in [`src/synthesis/README.md`](src/synthesis/README.md) and the DATASHEET's "Labelled data" section.
+- **Answers survive pooling.** On v1 every gap to the released pair is under 0.02. On v2 trained questions cost 0.019
+  and held-out answers nothing.
+- **Evidence pays.** On v2, held-out evidence F1 is 0.036 to 0.051 lower by length band.
+- **On the same engine the encoder-decoder is not much dearer.** Over the v2 benchmark the released pair uses 15% more
+  generation GPU time than Gemma 3 1B, and the pooled pair 8% less.
+- **Tooling is the larger gap today.** Under its usual serving engine, which reuses the transcript across the questions
+  asked of it, Gemma 3 1B generates the same benchmark in 730 GPU-seconds. The encoder-decoder has no such path yet.
+
+Not yet run: encoding the transcript once and putting the question on the decoder's side, so that one encoding serves
+every question; a position signal on the pooled vectors; a faster attention kernel for the encoder-decoder.
+
+Record: [line pooling and the timings](experiments/2026-11-24-e4-pooled/README.md).
+
+## Limits of these results
+
+- **One seed per run.** Many gaps are between 0.01 and 0.05; a second seed could move them.
+- **The gold labels come from LLM labelling.** On v1 the headline gold is the training labellers' own label, so a score
+  is agreement with them, not accuracy. The v1 records also give the answer scores against the second labeller.
+- **The held-out cells are small and weak.** v1 has 31 new questions, 26 of them in the clean-transcript cell reported
+  here; v2 has 12, and on accuracy most runs there score at or below always giving the most common answer.
+- **v1's inputs are moderately long**: the clean benchmark's median prompt is 2,250 tokens (Gemma tokenizer). v2 is the dataset that
+  reaches 16k.
+- **ECtHR resolves little.** Every run scores between 0.862 and 0.880 on its eight trained articles, and the held-out
+  cell is two articles. Its analysis is not finished.
+- **Sizes stop at 4B**, and no pair has a 4B part on both sides.
+- The two 4B mixed pairs on v1 were generated before a later fix to the generation code. On the affected rows their
+  share of unparseable outputs is close to the rest (1.1% and 1.2% against 0.8%); the effect on their other answers
+  was not measured. The v1 record has the details.
+
+## Repository
+
+- **Data.** Only public datasets. [`data/DATASHEET.md`](data/DATASHEET.md) records every dataset on disk, its licence
+  track and its known limitations; [`data/SURVEYSHEET.md`](data/SURVEYSHEET.md) the corpus survey;
+  [`data/SYNTHSHEET.md`](data/SYNTHSHEET.md) the recipes for synthetic transcript text. The labelled data is produced by
+  `src/synthesis/` (v1) and `src/synthesis_v2/` (v2); how the labellers were chosen is in
+  [this record](experiments/2026-09-03-labeller-selection/README.md).
+- **Code.** Training, generation and scoring are under `src/train/`; every run is a config under `configs/`.
+- **Records.** Each run has a folder under `experiments/` with its hypothesis, config, result and verdict, linked to its
+  Weights & Biases run. Records are dated and describe the project as it stood when they were written; some cover
+  designs that are no longer in scope.
+- **Hardware.** Two RTX 5090 cards, 32 GB each.
 
 Results are recorded, never estimated; negative results get written up the same as positive ones.
 
-This is independent research on public data. It is motivated by a class of problem common in regulated industries, and it contains no proprietary data, systems or findings from any employer. Licensed under [Apache 2.0](LICENSE).
+This is independent research on public data. It is motivated by a class of problem common in regulated industries where the input is usually large and the output is an assessment of if there are compliance issues, and
+it contains no proprietary data, systems or findings from any employer. Licensed under [Apache 2.0](LICENSE).

@@ -7,8 +7,8 @@ families: vulnerability (two questions: is a characteristic present, tagged
 with the FCA FG21/1 characteristic(s); and did the agent handle it), complaint
 (a stated problem with a sought resolution), eod (expression of dissatisfaction,
 broader than a complaint), and general_qa (call-observable conduct). For the
-detection questions `fail` means "the thing was detected", matching how such
-questions are scored in practice. Every question carries pass and fail;
+detection questions `fail` means "the thing was detected", the convention
+chosen for this bank. Every question carries pass and fail;
 partial_pass and NA are optional per question.
 
 Run: uv run python -m src.synthesis.question_bank   (regenerates questions.jsonl)

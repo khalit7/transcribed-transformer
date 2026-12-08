@@ -1,7 +1,7 @@
 # Labelled data v2: long podcast episodes, and the capacity grid on them
 
-**Status: labelled (264,000 labels) and split (frozen 2026-11-05); configs for the 270M-decoder stage of the grid
-written, the grid not yet pre-registered, no arm trained. Everything below the Pilot section was written before the
+**Status: labelled (264,000 labels) and split (frozen 2026-11-05); the grid was pre-registered on 2026-11-05 and its
+nine arms are trained and scored ("Results", at the end). Everything below the Pilot section was written before the
 pilot ran; the pilot's measured results are filled in from the files it writes, never from memory. The sections are in
 the order the decisions were made, and later ones supersede earlier ones; "The dataset as used" below states the final
 state.**
@@ -206,7 +206,7 @@ byte-identical to the strings they replaced.
 I decided to render every v2 transcript with no preprocessing at all: each line is the corpus turn exactly as SPoRC
 distributes it, `n: <speaker tag>: <utterance>`, with no merging of same-speaker fragments, no removal of bracketed
 non-speech tokens, no collapsing of repetition loops and no splitting of long turns. This replaces the rendering rules
-described under "The dataset" above (still implemented in `src/synthesis_v2/cases.py` until the code is changed). The
+described under "The dataset" above (the builder in `src/synthesis_v2/cases.py` was changed to match; the old rules survive only in its `clean_turns`). The
 input this project models is diarised ASR as it comes out of the recogniser; fragments, stray tokens and loops are part
 of that distribution, and every cleaning step is a choice the deployed model would not get to make.
 
@@ -556,14 +556,14 @@ the voices the identifier left as diarisation tags, which grows with length, so 
 behaviour as much as the question. The model reads the same tags, so a flagged pair is still one it could answer
 without reading the content.
 
-Results: TBD.
+Results: in the next section, added as each arm was scored.
 
 ## Results
 
 Arms are added as they are scored. Headline gold is the Opus labeller's; every number below is from the run's
 `eval/benchmark/results.md` and its wandb run.
 
-**Arm 1, `e1-gemma3-270m-v2` at 20 questions per episode** (tt-decoder `rikhj1a8`; 2,875 steps; resumed once from
+**`e1-gemma3-270m-v2` at 20 questions per episode** (tt-decoder `rikhj1a8`; 2,875 steps; resumed once from
 step 692 after a GPU driver hang). Val loss 2.537 / 0.881 / 0.801 / 0.769 / 0.743 / 0.730 at steps 0 / 575 / 1,150 /
 1,725 / 2,300 / 2,875: still falling 1.7% over the last interval, under the 2% flag. On the benchmark (52,800 pairs),
 against the same model at 8 questions per episode and the majority answer:
@@ -585,3 +585,236 @@ held-out 0.485 / 0.249 (accuracy / macro-F1). The extra budget mostly bought for
 held-out questions barely moved. I kept the
 budget at 20 for every arm.
 
+**`e1-gemma3-1b-pt-v2`** (tt-decoder `nk70hf7l`; 2,875 steps, no restart). Val loss 2.060 / 0.697 / 0.625 /
+0.588 / 0.561 / 0.552 at steps 0 / 575 / 1,150 / 1,725 / 2,300 / 2,875: still falling 1.6% over the last interval,
+under the 2% flag. On the benchmark (52,800 pairs), against the 270M decoder and the majority answer:
+
+| | 270M | 1B | majority answer |
+|---|---|---|---|
+| format valid | 0.964 | 0.994 | |
+| accuracy | 0.580 | 0.706 | 0.549 |
+| macro-F1 | 0.394 | 0.547 | 0.217 |
+| evidence F1 | 0.302 | 0.493 | 0.260 |
+| outputs at the 512-token cap | 3.2% | 0.6% | |
+
+By band (0-4k / 4-8k / 8-12k / 12-16k): accuracy 0.781 / 0.711 / 0.674 / 0.656 against in-band majority floors
+0.652 / 0.581 / 0.531 / 0.534, macro-F1 0.521 / 0.536 / 0.562 / 0.552 against 0.144 / 0.224 / 0.305 / 0.316; above
+both floors in every band. Trained questions: accuracy 0.765, macro-F1 0.638. Held-out questions: accuracy 0.548,
+macro-F1 0.297; accuracy is still under the in-band majority floor in every band (0.690 / 0.559 / 0.484 / 0.458
+against 0.714 / 0.565 / 0.502 / 0.502), though closer to it than the 270M decoder, and macro-F1 is above it. On
+format-valid outputs only: trained 0.770 / 0.641, held-out 0.550 / 0.298 (accuracy / macro-F1). The larger decoder
+gains on every slice, most on trained questions; held-out questions remain the weak cell.
+
+**`e1-gemma3-4b-pt-v2`** (tt-decoder `ifk711no`; 2,875 steps, FSDP, no restart). Val loss 1.495 / 0.548 / 0.497 /
+0.461 / 0.434 / 0.425 at steps 0 / 575 / 1,150 / 1,725 / 2,300 / 2,875: still falling 2.1% over the last interval, just
+over the 2% flag, so its gaps to the other arms may include some undertraining. On the benchmark (52,800 pairs), against
+the smaller decoders and the majority answer:
+
+| | 270M | 1B | 4B | majority answer |
+|---|---|---|---|---|
+| format valid | 0.964 | 0.994 | 1.000 | |
+| accuracy | 0.580 | 0.706 | 0.775 | 0.549 |
+| macro-F1 | 0.394 | 0.547 | 0.644 | 0.217 |
+| evidence F1 | 0.302 | 0.493 | 0.627 | 0.260 |
+| outputs at the 512-token cap | 3.2% | 0.6% | 0 | |
+
+Format valid is 52,787 of 52,800. By band (0-4k / 4-8k / 8-12k / 12-16k): accuracy 0.834 / 0.787 / 0.743 / 0.735 against
+in-band majority floors 0.652 / 0.581 / 0.531 / 0.534, macro-F1 0.623 / 0.646 / 0.654 / 0.653 against 0.144 / 0.224 /
+0.305 / 0.316. Trained questions: accuracy 0.839, macro-F1 0.732. Held-out questions: accuracy 0.605, macro-F1 0.383,
+and for the first time accuracy is above the in-band majority floor in every band (0.737 / 0.623 / 0.539 / 0.520
+against 0.714 / 0.565 / 0.502 / 0.502), though by only 0.02 to 0.06. The valid-output reading equals the headline to three
+decimals (trained 0.839 / 0.732, held-out 0.605 / 0.383). Accuracy falls with length (0.834 at 0-4k to 0.735 at 12-16k)
+while macro-F1 does not, as for the smaller decoders; the in-band floors fall the same way, so the margin over the floor
+is about 0.18 to 0.21 in every band. Scaling the decoder from 270M to 1B to 4B gains on every slice; the 4B's held-out
+macro-F1 (0.383) is still about half its trained one (0.732).
+
+**`e4-t5gemma2-270m-270m-v2`** (tt-encdec `dxbnv4sx`; 2,875 steps, no restart). Val loss 2.186 / 0.672 / 0.602 /
+0.558 / 0.528 / 0.515 at steps 0 / 575 / 1,150 / 1,725 / 2,300 / 2,875: still falling 2.5% over the last interval, over
+the 2% flag. Every E1 arm was also still falling (1.6% to 2.1%), so the flag marks a model a little further from flat,
+not the only undertrained one. On the benchmark (52,800 pairs):
+
+| | E1 270M | E1 1B | E1 4B | E4 270m-270m | majority answer |
+|---|---|---|---|---|---|
+| format valid | 0.964 | 0.994 | 1.000 | 0.995 | |
+| accuracy | 0.580 | 0.706 | 0.775 | 0.737 | 0.549 |
+| macro-F1 | 0.394 | 0.547 | 0.644 | 0.589 | 0.217 |
+| evidence F1 | 0.302 | 0.493 | 0.627 | 0.591 | 0.260 |
+| outputs at the 512-token cap | 3.2% | 0.6% | 0 | 5 of 52,800 | |
+
+Macro-F1 by band (0-4k / 4-8k / 8-12k / 12-16k), trained and held-out cells:
+
+| | trained | held-out |
+|---|---|---|
+| E1 270M | 0.365 / 0.419 / 0.453 / 0.445 | 0.181 / 0.227 / 0.246 / 0.254 |
+| E1 1B | 0.621 / 0.626 / 0.658 / 0.645 | 0.234 / 0.283 / 0.307 / 0.306 |
+| E1 4B | 0.735 / 0.740 / 0.740 / 0.740 | 0.278 / 0.368 / 0.394 / 0.401 |
+| E4 270m-270m | 0.679 / 0.696 / 0.709 / 0.705 | 0.195 / 0.264 / 0.279 / 0.276 |
+
+Over all bands the 270m-270m scores 0.695 on trained questions and 0.270 on held-out ones (macro-F1).
+
+- **H1 (E4 against E1, same total size class).** On trained questions the native 270m-270m beats E1 270M by 0.314 /
+  0.277 / 0.256 / 0.260, a difference in every band; without the shortcut-prone questions the gaps are within 0.01 of
+  these. On held-out questions the gap is 0.014 / 0.037 / 0.033 / 0.022: no difference at 0-4k, provisional in the other
+  three. Recall the caveat that E4 against E1 changes the decoder's weights as well as adding the encoder.
+- **H4 (the advantage grows with length)** does not hold for this pair: the trained-cell gap is largest at 0-4k (0.314)
+  and smaller at 12-16k (0.260); on held-out questions it is 0.014 at 0-4k and 0.022 at 12-16k, within the noise rule.
+- **Against the larger decoders**, not a pre-registered comparison: the 270m-270m beats E1 1B on trained questions in
+  every band (by 0.051 to 0.070) but trails it on held-out ones (by 0.019 to 0.039), and trails E1 4B on both.
+- Held-out accuracy is under the in-band majority floor in three bands (0.699 / 0.568 / 0.471 / 0.439 against 0.714 /
+  0.565 / 0.502 / 0.502). Format validity is lower on held-out questions (0.981, falling to 0.970 at 12-16k) than on
+  trained ones (1.000); on valid outputs only, held-out is 0.554 / 0.277 (accuracy / macro-F1) against 0.544 / 0.270.
+
+Generation through the T5Gemma 2 backend took 3 h 16 min on one GPU (vLLM generation of the E1 arms: under 45 min).
+
+**`e4mm-1b-enc-270m-dec-v2`** (tt-encdec `2l9p1ke7`; 2,875 steps, 19.1 h, no restart; generation 5 h 0 min on
+one GPU). Val loss 3.262 / 0.680 / 0.599 / 0.551 / 0.514 / 0.499 at steps 0 / 575 / 1,150 / 1,725 / 2,300 / 2,875:
+still falling 2.7% over the last interval, over the 2% flag. Overall: format valid 0.999, accuracy 0.768, macro-F1
+0.623, evidence F1 0.627 (E1 4B: 0.775 / 0.644 / 0.627); 7 outputs at the cap. Trained 0.837 / 0.732, held-out
+0.584 / 0.317 (accuracy / macro-F1).
+
+| macro-F1 by band (0-4k / 4-8k / 8-12k / 12-16k) | trained | held-out |
+|---|---|---|
+| E1 270M | 0.365 / 0.419 / 0.453 / 0.445 | 0.181 / 0.227 / 0.246 / 0.254 |
+| E1 1B | 0.621 / 0.626 / 0.658 / 0.645 | 0.234 / 0.283 / 0.307 / 0.306 |
+| E1 4B | 0.735 / 0.740 / 0.740 / 0.740 | 0.278 / 0.368 / 0.394 / 0.401 |
+| E4 270m-270m | 0.679 / 0.696 / 0.709 / 0.705 | 0.195 / 0.264 / 0.279 / 0.276 |
+| E4 1b encoder + 270m decoder | 0.726 / 0.730 / 0.745 / 0.749 | 0.254 / 0.322 / 0.322 / 0.321 |
+
+- **H1 (against E1 270M):** trained gaps 0.361 / 0.311 / 0.292 / 0.304 and held-out gaps 0.073 / 0.095 / 0.076 /
+  0.067: a difference in every band on both cells, the first arm whose held-out gain over its control clears 0.05.
+- **H2 (1b encoder against the 270m one, same decoder):** trained +0.047 / +0.034 / +0.036 / +0.044, held-out +0.059 /
+  +0.058 / +0.043 / +0.045: provisional to a difference, in every band.
+- **H3 (against E1 1B, about its total size):** trained +0.105 / +0.104 / +0.087 / +0.104, a difference in every band;
+  held-out +0.020 / +0.039 / +0.015 / +0.015: provisional in two bands, no difference in two.
+- **H4:** not supported; the trained gap over E1 270M is largest at 0-4k, and the held-out gap is flat across bands.
+- Not pre-registered: level with E1 4B on trained questions (-0.009 / -0.010 / +0.005 / +0.009) and behind it on
+  held-out ones (by 0.024 to 0.080). Held-out accuracy is above the in-band majority floor in three bands (0.726 /
+  0.614 / 0.513 / 0.485 against 0.714 / 0.565 / 0.502 / 0.502). Valid-output reading as the headline (held-out format
+  valid 0.995). On held-out questions it still answers `none` on 65% of pairs (gold 50%) and is right on 0.34 of the
+  pairs whose gold is not `none` (trained: 0.81); 56 held-out answers use `judged`, a value that is not among that
+  question's options.
+
+**`e4mm-4b-enc-270m-dec-v2`** (tt-encdec `h9dcbpk5`; 2,875 steps, 55.1 h, stopped once at step 75 and resumed;
+the training processes hung at exit after the export and were stopped by hand; generation 14 h 31 min on one GPU). Val
+loss 0.710 / 0.624 / 0.563 / 0.519 / 0.497 at steps 575 / 1,150 / 1,725 / 2,300 / 2,875: still falling 4.1% over the
+last interval, the steepest of any arm, so flagged. Overall: format valid 0.987, accuracy 0.772, macro-F1 0.631,
+evidence F1 0.627 (E1 4B: 0.775 / 0.644 / 0.627); 16 outputs at the cap. Trained 0.846 / 0.747, held-out 0.575 / 0.318
+(accuracy / macro-F1).
+
+| macro-F1 by band (0-4k / 4-8k / 8-12k / 12-16k) | trained | held-out |
+|---|---|---|
+| E1 270M | 0.365 / 0.419 / 0.453 / 0.445 | 0.181 / 0.227 / 0.246 / 0.254 |
+| E1 4B | 0.735 / 0.740 / 0.740 / 0.740 | 0.278 / 0.368 / 0.394 / 0.401 |
+| E4 270m-270m | 0.679 / 0.696 / 0.709 / 0.705 | 0.195 / 0.264 / 0.279 / 0.276 |
+| E4 1b encoder + 270m decoder | 0.726 / 0.730 / 0.745 / 0.749 | 0.254 / 0.322 / 0.322 / 0.321 |
+| E4 4b encoder + 270m decoder | 0.747 / 0.744 / 0.760 / 0.761 | 0.270 / 0.307 / 0.326 / 0.321 |
+
+- **H1 (against E1 270M):** trained +0.382 / +0.325 / +0.307 / +0.316, held-out +0.089 / +0.080 / +0.080 / +0.067: a
+  difference in every band on both cells.
+- **H2 (4b encoder against the 1b one, same decoder):** trained +0.021 / +0.014 / +0.015 / +0.012, held-out +0.016 /
+  -0.015 / +0.004 / 0.000: provisional in one band, no difference in seven. The 4b encoder does not score higher than
+  the 1b one; H2's 4b > 1b step is not supported (the 1b > 270m step held, `e4mm-1b-enc-270m-dec-v2`). Its flagged loss curve leaves open
+  that the 4b arm is the most undertrained.
+- **H3 (against E1 4B, about its total size):** trained +0.012 / +0.004 / +0.020 / +0.021, no difference to provisional;
+  held-out -0.008 / -0.061 / -0.068 / -0.080, E1 4B ahead by a difference in three bands. Not supported.
+- **H4:** not supported; the gap over E1 270M is largest at 0-4k on both cells.
+- Held-out format validity falls to 0.953 (`e4mm-1b-enc-270m-dec-v2`: 0.995), almost all of it on one held-out question,
+  `v2-adv-06-advice-asked` (format 0.505): 594 of its 1,200 answers use values from trained questions (`not_directed`
+  372, `supported` 156, `directed` 66) instead of its own `advised` / `not_advised` / `none`. On valid outputs only,
+  held-out is 0.603 / 0.347. Held-out accuracy is at or above the in-band majority floor in three bands and under it at
+  12-16k (0.718 / 0.586 / 0.505 / 0.489 against 0.714 / 0.565 / 0.502 / 0.502).
+
+
+**`e4-t5gemma2-1b-1b-v2`** (tt-encdec `v0fj1p73`; 2,875 steps, 19.6 h, no restart; generation 2 h 54 min on
+both GPUs, the first arm generated that way: each GPU decoded every other length-sorted batch, so every batch held the
+rows it would hold on one GPU). Val loss 0.566 / 0.513 / 0.473 / 0.445 / 0.432 at steps 575 / 1,150 / 1,725 / 2,300 /
+2,875: still falling 3.0% over the last interval, so flagged. Overall: format valid 1.000, accuracy 0.782, macro-F1
+0.654, evidence F1 0.646, the highest of any arm so far (E1 4B: 0.775 / 0.644 / 0.627); 2 outputs at the cap. Trained
+0.845 / 0.747, held-out 0.613 / 0.394 (accuracy / macro-F1).
+
+| macro-F1 by band (0-4k / 4-8k / 8-12k / 12-16k) | trained | held-out |
+|---|---|---|
+| E1 1B | 0.621 / 0.626 / 0.658 / 0.645 | 0.234 / 0.283 / 0.307 / 0.306 |
+| E1 4B | 0.735 / 0.740 / 0.740 / 0.740 | 0.278 / 0.368 / 0.394 / 0.401 |
+| E4 1b encoder + 270m decoder | 0.726 / 0.730 / 0.745 / 0.749 | 0.254 / 0.322 / 0.322 / 0.321 |
+| E4 4b encoder + 270m decoder | 0.747 / 0.744 / 0.760 / 0.761 | 0.270 / 0.307 / 0.326 / 0.321 |
+| E4 1b-1b | 0.744 / 0.753 / 0.760 / 0.756 | 0.324 / 0.383 / 0.418 / 0.389 |
+
+- **H1 (against E1 1B):** trained +0.123 / +0.127 / +0.102 / +0.111, held-out +0.090 / +0.100 / +0.111 / +0.083: a
+  difference in every band on both cells.
+- **H4:** not supported; the gap over E1 1B is no larger at 12-16k than at 0-4k on either cell.
+- **Against E1 4B (not a pre-registered comparison for this arm; read descriptively):** trained +0.009 / +0.013 /
+  +0.020 / +0.016, no difference to provisional; held-out +0.046 / +0.015 / +0.024 / -0.012, mixed. This is the first
+  encoder arm level with E1 4B on held-out questions; the 270m-decoder arms trailed it there by 0.06 to 0.08.
+- **Decoder size, same 1b encoder (against the 1b encoder + 270m decoder):** trained +0.018 / +0.023 / +0.015 / +0.007,
+  held-out +0.070 / +0.061 / +0.096 / +0.068. Going from the 270m to the 1b decoder adds little on trained questions and
+  a difference in every band on held-out ones, where a 4b encoder in front of the 270m decoder (`e4mm-4b-enc-270m-dec-v2`) added nothing.
+  In the 270m-decoder arm the 1b encoder reaches its decoder through a stitch, so the interface changes too: a reading
+  across arms, not a controlled test. `e4mm-270m-enc-1b-dec-v2` contradicts the simple reading that transfer follows the decoder's size: a
+  270m encoder in front of the same 1b decoder is the weakest encoder arm on held-out questions.
+- Held-out format validity 0.999; `v2-adv-06-advice-asked`, where `e4mm-4b-enc-270m-dec-v2` borrowed other questions' values on 594 of 1,200
+  answers, is at 1.000. It answers `none` on 58% of held-out pairs (gold 50%) and is right on 0.42 of those whose gold
+  is not `none`. Held-out accuracy is above the in-band majority floor in every band (0.736 / 0.626 / 0.564 / 0.527
+  against 0.714 / 0.565 / 0.502 / 0.502).
+
+**`e4mm-270m-enc-1b-dec-v2`** (tt-encdec `lmc3p2pa`; 2,875 steps, 11.5 h, no restart; generation 2 h 2 min on both
+GPUs). Val loss 2.448 / 0.652 / 0.574 / 0.532 / 0.501 / 0.483 at steps 0 / 575 / 1,150 / 1,725 / 2,300 / 2,875: still
+falling 3.6% over the last interval, so flagged. Overall: format valid 1.000, accuracy 0.738, macro-F1 0.584, evidence
+F1 0.589; 8 outputs at the cap. Trained 0.815 / 0.704, held-out 0.533 / 0.222 (accuracy / macro-F1).
+
+| macro-F1 by band (0-4k / 4-8k / 8-12k / 12-16k) | trained | held-out |
+|---|---|---|
+| E1 1B | 0.621 / 0.626 / 0.658 / 0.645 | 0.234 / 0.283 / 0.307 / 0.306 |
+| E4 270m-270m | 0.679 / 0.696 / 0.709 / 0.705 | 0.195 / 0.264 / 0.279 / 0.276 |
+| E4 1b-1b | 0.744 / 0.753 / 0.760 / 0.756 | 0.324 / 0.383 / 0.418 / 0.389 |
+| E4 270m encoder + 1b decoder | 0.693 / 0.705 / 0.720 / 0.710 | 0.149 / 0.213 / 0.232 / 0.231 |
+
+- **H1 (against E1 1B):** trained +0.072 / +0.079 / +0.062 / +0.065, a difference in every band; held-out -0.085 /
+  -0.070 / -0.075 / -0.075, E1 1B ahead by a difference in every band. Supported on trained questions, contradicted on
+  held-out ones.
+- **H4:** not supported; the trained gap is no larger at 12-16k than at 0-4k.
+- **Against E4 270m-270m (same encoder, the 1b decoder through a stitch instead of the native 270m one; descriptive):**
+  trained +0.014 / +0.009 / +0.011 / +0.005, no difference to provisional; held-out -0.046 / -0.051 / -0.047 / -0.045,
+  behind. Against the native 1b-1b (same decoder, 270m encoder through a stitch instead of the native 1b one): trained
+  -0.051 to -0.046, held-out -0.175 to -0.158.
+- The cell's pooled macro-F1 understates per-question scores, but the per-question view ranks the arms the same way:
+  the mean of the twelve held-out questions' own macro-F1 is 0.349 here, against 0.396 for E1 1B, 0.379 for E4
+  270m-270m and 0.494 for E4 1b-1b. The largest single drop against E4 270m-270m is `v2-adv-06-advice-asked` (0.200
+  against 0.391).
+- It answers `none` on 69% of held-out pairs (gold 50%) and is right on 0.24 of those whose gold is not `none`, the
+  strongest `none` bias of any arm. Held-out accuracy is under the in-band majority floor in every band (0.693 / 0.558 /
+  0.449 / 0.433 against 0.714 / 0.565 / 0.502 / 0.502).
+- **Reading across the four runs from `e4mm-1b-enc-270m-dec-v2` to this one.** Neither a bigger encoder alone (`e4mm-4b-enc-270m-dec-v2`) nor a bigger decoder alone (this arm) moved
+  held-out scores much; only the native 1b-1b, larger on both sides, did. Both single-sided arms are stitched pairings
+  and the native one is not, so the interface is confounded with the sizes. One seed throughout.
+
+**`e4mm-270m-enc-4b-dec-v2`** (tt-encdec `b23jf15j`; 2,875 steps, 23.1 h, no restart; generation 6 h 54 min on
+both GPUs). Val loss 2.625 / 0.652 / 0.574 / 0.525 / 0.482 / 0.462 at steps 0 / 575 / 1,150 / 1,725 / 2,300 / 2,875:
+still falling 4.0% over the last interval, so flagged. Overall: format valid 1.000, accuracy 0.743, macro-F1 0.588,
+evidence F1 0.597. Trained 0.819 / 0.710, held-out 0.541 / 0.237 (accuracy / macro-F1).
+
+| macro-F1 by band (0-4k / 4-8k / 8-12k / 12-16k) | trained | held-out |
+|---|---|---|
+| E1 4B | 0.735 / 0.740 / 0.740 / 0.740 | 0.278 / 0.368 / 0.394 / 0.401 |
+| E4 270m-270m | 0.679 / 0.696 / 0.709 / 0.705 | 0.195 / 0.264 / 0.279 / 0.276 |
+| E4 270m encoder + 1b decoder | 0.693 / 0.705 / 0.720 / 0.710 | 0.149 / 0.213 / 0.232 / 0.231 |
+| E4 270m encoder + 4b decoder | 0.709 / 0.710 / 0.720 / 0.721 | 0.183 / 0.234 / 0.244 / 0.240 |
+
+- **H1 (against E1 4B):** trained -0.026 / -0.030 / -0.020 / -0.019, E1 4B ahead, provisional in every band; held-out
+  -0.095 / -0.134 / -0.150 / -0.161, E1 4B ahead by a difference in every band. Contradicted on both cells: the only
+  encoder arm that trails its decoder-only control on trained questions.
+- **H4:** not supported; the held-out gap widens with length, against the arm (-0.095 at 0-4k, -0.161 at 12-16k).
+- **Decoder size, same 270m encoder (descriptive):** against the 1b decoder (`e4mm-270m-enc-1b-dec-v2`), trained +0.016 / +0.005 / 0.000 /
+  +0.011 and held-out +0.034 / +0.021 / +0.012 / +0.009, no difference to provisional; against the native 270m-270m,
+  trained +0.030 / +0.014 / +0.011 / +0.016 and held-out -0.012 / -0.030 / -0.035 / -0.036. Quadrupling the decoder
+  behind a stitched 270m encoder buys almost nothing.
+- Mean of the twelve held-out questions' own macro-F1: 0.360, against 0.475 for E1 4B, 0.379 for E4 270m-270m and
+  0.349 for `e4mm-270m-enc-1b-dec-v2`.
+- It answers `none` on 67% of held-out pairs (gold 50%; E1 4B 64%) and is right on 0.27 of those whose gold is not
+  `none` (E1 4B 0.38). Held-out accuracy is under the in-band majority floor in three bands and level in one (0.701 /
+  0.564 / 0.461 / 0.437 against 0.714 / 0.565 / 0.502 / 0.502).
+- **Reading across the grid.** A small encoder in front of a large decoder is the weakest way to spend the parameters
+  here: the 270m encoder caps the arm whatever decoder sits behind it, on trained questions as well as held-out ones.
+  The encoder-heavy pairing (4b encoder + 270m decoder, `e4mm-4b-enc-270m-dec-v2`) reached E1 4B's trained score at a fraction of the
+  decoder size; the native 1b-1b was the only encoder arm level with E1 4B held-out. The stitched pairings confound
+  the interface with the sizes, the last three arms ended with validation loss still falling, and there is one seed.

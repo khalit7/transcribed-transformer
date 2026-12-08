@@ -1,22 +1,23 @@
 # Transfer grid: does "the capacity goes in the encoder" hold off the compliance task?
 
-**Status: nine cells scored 2026-11-01, observations recorded, analysis pending; pre-registered 2026-10-28 with three datasets; the ECtHR arms have been running since 2026-10-28; re-scoped to
+**Status: nine cells scored by 2026-11-01, and the queue stopped there: the seven E1++ / E5-soft-tokens++ arms added on
+2026-10-30 were not run. Observations recorded, analysis pending. Pre-registered 2026-10-28 with three datasets; re-scoped to
 ECtHR alone on 2026-10-30 (see the Setup).** Everything below the Setup was written before any number existed, apart from
-the dated additions. Results are filled in as the queue scores each run, from wandb, never from memory.
+the dated additions. Results were filled in as the queue scored each run, from wandb, never from memory.
 
 ## Hypothesis
 
 On the compliance benchmark the sound results put the capacity in the encoder: at equal total size the arm with the
 bigger encoder wins (1b-enc + 270m-dec over 270m-enc + 1b-dec), a 4b encoder behind a 270M decoder matches the 4B
 decoder alone, and the 270M decoder goes from below the floor to the native 2B pair's level as its encoder grows
-(`README.md`, "Three questions", question 3). That is one benchmark, built from one labeller's labels over four
+(`README.md`, "Question 1: where the parameters go"; it was question 3 of the framing in force when this was written). That is one benchmark, built from one labeller's labels over four
 conversational corpora. I want to know whether the ordering is a property of the architecture at this input/output shape
 (a long document in, a short structured answer out) or of this task. If it is the architecture, the same grid trained on
 other long-input, short-output tasks should reproduce the same ordering; if it is the task, it will not.
 
 ## Prediction
 
-One dataset, ECtHR (pre-registered as three; see the scope change under Setup), nine E1/E4 arms (plus, from 2026-10-30, seven E1++/E5-soft-tokens++ arms; see the Setup), one seed. I expect:
+One dataset, ECtHR (pre-registered as three; see the scope change under Setup), nine E1/E4 arms (plus, from 2026-10-30, seven E1++/E5-soft-tokens++ arms, which in the end were not run; see the Setup and the Result), one seed. I expect:
 
 1. **Equal size, different split**: `e4mm-1b-enc-270m-dec` scores above `e4mm-270m-enc-1b-dec` on the headline metric.
 2. **Big encoder, tiny decoder**: `e4mm-4b-enc-270m-dec` scores within noise of `e1-gemma3-4b-pt` and above `e1-gemma3-1b-pt`.
@@ -152,7 +153,7 @@ ECtHR's `summary.json` also records the task and held-out articles), so a rebuil
 change a cell. An interrupted training run resumes from its last checkpoint rather than restarting under the same wandb
 id.
 
-1. *(Deferred 2026-10-28 after two of its 27 jobs, nine checkpoints on each of the three then-registered datasets: the grid comes first; the zero-shot baselines will be run only if the trained numbers need them. The two scored, the 270M and 1B compliance decoders on ECtHR, read 0.406 and 0.595 macro-F1 against the 0.471 majority floor with 56% and 65% of outputs parsing.)* Zero-shot: the nine existing compliance checkpoints generate on the benchmark with no training
+1. *(Deferred 2026-10-28 after two of its 27 jobs, nine checkpoints on each of the three then-registered datasets: the grid comes first; the zero-shot baselines will be run only if the trained numbers need them. The two scored, the 270M and 1B compliance decoders on ECtHR, read 0.406 and 0.595 macro-F1 against the 0.471 majority floor with 56% and 65% of outputs parsing. A third, the 4B compliance decoder, was scored later: 0.632.)* Zero-shot: the nine existing compliance checkpoints generate on the benchmark with no training
    (`queue_transfer.sh zeroshot ecthr`), with the compliance answer budget of 512 tokens (they write an
    evidence list and a summary; their compliance outputs have a median of 80 to 110 tokens, so the transfer runs' 64-token
    budget would cut most of them off and score the cap), the prompt cut to 15,872 tokens to fit; scored into each run's
@@ -171,7 +172,7 @@ built from wandb for the compliance benchmark must exclude `transfer-grid`, and 
 
 ## wandb runs
 
-Filled in as each run starts.
+Filled in as each run started.
 
 | Run | Project | Run id | Epochs | Note |
 |---|---|---|---|---|
@@ -179,7 +180,7 @@ Filled in as each run starts.
 
 ## Result
 
-Filled as the sixteen cells score. Cells so far (gold = dataset, macro-F1; floor 0.471):
+The nine cells that ran (the seven E1++ / E5-soft-tokens++ cells did not; gold = dataset, macro-F1; floor 0.471):
 
 | arm | macro-F1 | seen articles | held-out articles | wandb |
 |---|---|---|---|---|
@@ -200,7 +201,7 @@ by 0.097). One dataset, one seed, on a task that has compressed every difference
 (prediction 1) is the one the grid turns on and is still open. `e4mm-270m-enc-1b-dec` (0.825 / 0.868 / 0.555) sits level with the 270M decoder alone and below the 270m-270m pair: behind a fixed 270m encoder, growing the decoder from 270m to 1b bought nothing on the held-out articles (−0.032). Every arm with a 270m encoder is at 0.555–0.587 held-out and the arm with a 1b encoder at 0.618, so the encoder-decoder arms' held-out score follows the encoder's size so far, although all of them sit below the plain decoder of the same total size. Where the 1b-1b pair loses to the 1B decoder: on the prompts of 2k tokens or fewer (45% of the benchmark; −0.016), while on every bucket above 2k it is level or ahead (+0.009, +0.001, +0.003), and on held-out Article 8 (0.485 against 0.524). On compliance, whose inputs were long, the same pair led by 0.097. Hypothesis written here on 2026-10-30 (prediction 8 above): the encoder's advantage over a same-size decoder is a long-input advantage, and ECtHR has few long inputs. Refuted the same day; see below.
 
 **Seventh cell, 2026-10-31 (scored 05:28).** `e4mm-270m-enc-4b-dec` (270m encoder, 4B decoder, FSDP, 16 h 20 min of
-training over the power loss and resume): macro-F1 0.811 overall, 0.864 seen, **0.473 held-out, at the 0.471 floor**: Article 8
+training over the power loss and resume): macro-F1 0.811 overall, 0.864 seen, **0.473 held-out, at the 0.474 floor**: Article 8
 0.468 and Article 10 0.474, with accuracies 0.839 and 0.901 equal to the base rates, so on the held-out articles this arm
 answers `not_violated` throughout. The analysts' prediction ("well below the 4B decoder on held-out") holds in the
 strongest form: the 4B decoder alone reads 0.741 held-out, the 270M decoder alone 0.556, and putting the 4B decoder behind
@@ -231,8 +232,8 @@ capacity question is left to the analysis (see Verdict). The seen score is the l
 within the ±0.009 resolution). By length bucket 0.826 / 0.790 / 0.742 / 0.807. The queue stopped itself after this score
 (the seven ECtHR E5-soft-tokens arms do not run, D65).
 
-**Audit and analysis of the first six ECtHR cells (2026-10-30; three independent read-only auditors, then three
-independent analysts, two Claude Opus and one Claude Fable in each round).** Every number above reproduces from the raw
+**Audit and analysis of the first six ECtHR cells (2026-10-30; three independent read-only audits, then three
+independent analyses).** Every number above reproduces from the raw
 generations and raw gold (gold re-derived from the LexGLUE files with 0 mismatches; no leakage; prompts token-identical
 between training and generation; exports carry the trained weights; training identical across arms). What follows is how
 the numbers should be read, recorded here so later cells are read the same way.
@@ -375,9 +376,8 @@ second dataset built for this question.
 Open after the nine cells (2026-11-01), cheapest first, as inputs to the analysis: forced-choice answer-token log-probability scoring of the 2,000
 held-out pairs for every arm, from the existing exports (an evaluator change, one review round); a second seed of
 `e4mm-4b-enc-270m-dec` and of `e1-gemma3-1b-pt`; the native T5Gemma 2 4b-4b pair on ECtHR if it fits the cards; a rebuilt
-task with four or five held-out articles; the nine compliance checkpoints' zero-shot ECtHR baselines (two of 27 jobs ran).
-Housekeeping: the queue script still carries the SCOTUS and QuALITY keys of the dropped datasets; remove them under a
-review round before the script is used again.
+task with four or five held-out articles; the nine compliance checkpoints' zero-shot ECtHR baselines (three of 27 jobs ran: the 270M, 1B and 4B decoders).
+Housekeeping: the queue script still carried the SCOTUS and QuALITY keys of the dropped datasets (removed 2026-12-08).
 
 Deferred from the design, to be taken up only if the grid holds: a second seed on the two equal-size mix-and-match
 arms on ECtHR; task B of ECtHR as a second question set over the same cases; refitting the stitches on the transfer text.

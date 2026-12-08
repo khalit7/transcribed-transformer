@@ -1,4 +1,5 @@
-"""Run configuration: one YAML per run under configs/<experiment>/, validated here, logged to wandb resolved."""
+"""Run configuration: one YAML per run under configs/ (<experiment>/, adapt/, v2/, transfer/ecthr/), validated here, logged to
+wandb resolved."""
 
 from pathlib import Path
 from typing import Literal
@@ -41,7 +42,7 @@ class DataConfig(BaseModel):
 class ModelConfig(BaseModel):
     base: str = "Qwen/Qwen3-1.7B-Base"
     # encdec: E3 built here, src/train/encdec.py (base may be an EncDec.save dir). hf_encdec: a native Hugging Face
-    # encoder-decoder (T5Gemma 2) run through its own forward; same batches as encdec, DDP, full parameters
+    # encoder-decoder (T5Gemma 2) run through its own forward; same batches as encdec, full parameters, DDP (fsdp where memory forces it, e.g. the 4b-4b)
     # hybrid: E6 (decoder-only + encoder), src/train/hybrid.py: a decoder-only model (base) reading the prompt and the answer through its own
     # self-attention as in E1, plus the text encoder of a native encoder-decoder (encoder_base) over the prompt, read
     # through new zero-initialised cross-attention in every layer; DDP, full parameters. base may be a Hybrid.save dir.
@@ -57,8 +58,8 @@ class ModelConfig(BaseModel):
     # output, fitted (`stitch`: fit_stitch.py --target-layer-mean) or fresh (`stitch: null`, learned in adaptation). SDPA
     # only. base may be a MergedAttention.save dir.
     arch: Literal["decoder", "encdec", "hf_encdec", "hybrid", "stitched", "soft", "merged"] = "decoder"
-    encoder_base: str | None = None  # hybrid / stitched / soft: the encoder-decoder checkpoint whose text encoder is used
-    stitch: Path | None = None  # stitched / soft: the fitted map (fit_stitch.py output); None = a fresh random map
+    encoder_base: str | None = None  # hybrid / stitched / soft / merged: the encoder-decoder checkpoint whose text encoder is used
+    stitch: Path | None = None  # stitched / soft / merged: the fitted map (fit_stitch.py output); None = a fresh random map
     # parameter-name substrings that train; everything else is frozen (None: every parameter trains). E6 (frozen decoder): [encoder, cross]
     trainable: list[str] | None = None
     # parameter-name substrings that are frozen, everything else trains (None: nothing frozen); applied after `trainable`.
@@ -67,6 +68,9 @@ class ModelConfig(BaseModel):
     # E6 native hybrid (hf_encdec only): the decoder is fed the prompt as well, before the target, so it reads the raw input
     # through self-attention and the encoder's view of it through cross-attention; loss on the target only
     decoder_sees_prompt: bool = False
+    # E4-pooled (hf_encdec only, DDP, fine-tuning on the v1 or v2 task prompts): the encoder reads the whole prompt, then each transcript
+    # line's content is averaged into one memory position and the decoder reads that shorter memory (src/train/pooled.py)
+    pool_lines: bool = False
     lora_r: int = 0  # encdec only: LoRA rank on both towers (0 = full training); cross-attention always trains in full
     lora_alpha: int = 0  # 0 = 2 * lora_r
     # fsdp: shard the weights, gradients and 8-bit optimizer state across the GPUs (FSDP2), bf16 compute; any

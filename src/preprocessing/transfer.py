@@ -1,4 +1,4 @@
-"""Shared pieces for the transfer datasets (question 3: does the capacity finding hold off the compliance task?).
+"""Shared pieces for the transfer datasets (README question 1: does where the parameters go hold off the compliance task?).
 
 A transfer dataset is a public long-input, short-output task with its own gold (ECtHR). Its loader emits
 records in the labelled-data schema, `data/labelled_data/<name>/{train,val,benchmark}.jsonl`, so the fine-tuning,
