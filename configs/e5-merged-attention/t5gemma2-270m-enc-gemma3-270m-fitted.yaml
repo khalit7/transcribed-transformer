@@ -2,8 +2,8 @@
 # through merged attention (src/train/merged.py), started from its adaptation-stage export
 # (configs/adapt/continuation-corpora-e5-merged-attention-fitted-t5gemma2-270m-enc-gemma3-270m.yaml), under E1's recipe as
 # E5-soft-tokens++ uses it. Differs from the learned start only in the export it starts from. Source for the v2 pilot
-# configs (scripts/make_v2_configs.py pilot, configs/v2/); not run on its own. Pre-registered in
-# experiments/2026-11-06-e5-merged-attention-pilot/. ~0.54B, DDP, SDPA (the merged mask).
+# configs (scripts/make_v2_configs.py pilot, configs/v2/). Run on v1 as it stands (scripts/queue_v1.sh,
+# experiments/2026-12-08-e5-merged-attention-v1/). The v2 run is pre-registered in experiments/2026-11-06-e5-merged-attention-pilot/. ~0.54B, DDP, SDPA (the merged mask).
 experiment: e5-merged-attention
 name: e5-merged-attention-fitted-t5gemma2-270m-enc-gemma3-270m
 seed: 0

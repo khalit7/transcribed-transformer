@@ -72,7 +72,8 @@ numbers.
 Run names: `e1` is a decoder-only model, `e4` a T5Gemma 2 pair as released, `e4mm` a mixed pair, `e4pooled` the
 line-pooling run, `e5` a decoder-only model given an encoder, and `pp` marks the adaptation stage. The v2 and ECtHR
 runs of a model add `-v2` or `-ecthr` to its name. In the merged-attention names, `fitted` and `learned` say how the
-linear map starts; all five follow the adaptation stage although their names carry no `pp`.
+linear map starts and `nostage` marks the one run without the adaptation stage; the others follow the stage although
+their names carry no `pp`.
 
 ### Question 1: where the parameters go
 
@@ -134,11 +135,13 @@ it (the `e1` rows above), because the v2 control after the stage has not been ru
 | `e5-soft-tokens-pp-t5gemma2-1b-enc-gemma3-270m` | 1B into Gemma 3 270M | yes | 0.747 / 0.530 / 0.687 | not run |
 | `e5-soft-tokens-pp-t5gemma2-4b-enc-gemma3-270m` | 4B into Gemma 3 270M | yes | 0.790 / 0.657 / 0.710 | not run |
 | **Merged attention** | | | | |
-| `e5-merged-attention-fitted-t5gemma2-270m-enc-gemma3-270m-v2` | 270M into Gemma 3 270M | yes | not run | 0.675 / 0.183 |
-| `e5-merged-attention-learned-t5gemma2-270m-enc-gemma3-270m-v2` | the same, map learned from a fresh start | yes | not run | 0.607 / 0.105 |
-| `e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-270m-v2` | 1B into Gemma 3 270M | yes | not run | 0.732 / 0.164 |
-| `e5-merged-attention-fitted-t5gemma2-4b-enc-gemma3-270m-v2` | 4B into Gemma 3 270M | yes | not run | 0.748 / 0.262 |
-| `e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-1b-v2` | 1B into Gemma 3 1B | yes | not run | 0.736 / 0.350 |
+| `e5-merged-attention-fitted-t5gemma2-270m-enc-gemma3-270m` | 270M into Gemma 3 270M | yes | 0.699 / 0.455 / 0.642 | 0.675 / 0.183 |
+| `e5-merged-attention-learned-t5gemma2-270m-enc-gemma3-270m` | the same, map learned from a fresh start | yes | not run | 0.607 / 0.105 |
+| `e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-270m` | 1B into Gemma 3 270M | yes | 0.769 / 0.590 / 0.693 | 0.732 / 0.164 |
+| `e5-merged-attention-fitted-t5gemma2-4b-enc-gemma3-270m` | 4B into Gemma 3 270M | yes | 0.797 / 0.655 / 0.714 | 0.748 / 0.262 |
+| `e5-merged-attention-fitted-t5gemma2-270m-enc-gemma3-1b` | 270M into Gemma 3 1B | yes | 0.724 / 0.546 / 0.664 | not run |
+| `e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-1b` | 1B into Gemma 3 1B | yes | 0.781 / 0.618 / 0.712 | 0.736 / 0.350 |
+| `e5-merged-attention-fitted-nostage-t5gemma2-1b-enc-gemma3-1b` | 1B into Gemma 3 1B | no | 0.782 / 0.629 / 0.709 | not run |
 
 What it says so far:
 
@@ -151,15 +154,30 @@ What it says so far:
 - **With the stage, soft tokens help most where the decoder is weakest.** On v1 a 4B encoder lifts Gemma 3 270M from
   0.528 / 0.359 to 0.790 / 0.657. In front of Gemma 3 1B the gain on answers is small, with none on new questions
   (0.742 / 0.505 against 0.707 / 0.507); evidence gains more (0.695 against 0.628).
+- **On v1, against a decoder that went through the same stage, merged attention helps at all five sizes.** Into
+  Gemma 3 1B the 1B encoder is ahead of the decoder on all three numbers (0.781 / 0.618 / 0.712 against 0.707 / 0.507 /
+  0.628) and ahead of soft tokens, most on new questions (0.618 against 0.505); the 270M encoder gains least (0.724 /
+  0.546 / 0.664, only 0.017 on answers) and is level with soft tokens except on new questions, where it is 0.046 ahead
+  (0.546 against 0.500). Into Gemma 3 270M the 270M encoder is
+  far ahead of the decoder (0.699 / 0.455 / 0.642 against 0.528 / 0.359 / 0.400) and level with soft tokens on answers
+  and evidence, 0.031 behind on new questions; the 1B encoder is further ahead of the decoder (0.769 / 0.590 / 0.693)
+  and ahead of soft tokens on answers and new questions (0.747 / 0.530); the 4B encoder is further ahead again (0.797 /
+  0.655 / 0.714) and level with soft tokens on all three (0.790 / 0.657 / 0.710). All five are below the T5Gemma 2
+  parts of the same sizes on new questions (0.618 against 0.686, 0.455 against 0.540, 0.590 against 0.641, 0.655
+  against 0.683, 0.546 against 0.565), the last by 0.019 only.
+- **Merged attention did not need the stage at the one size tried.** Started from the fitted map with no adaptation
+  stage, the 1B encoder into Gemma 3 1B scores 0.782 / 0.629 / 0.709 on v1: level with the same run after the stage
+  (0.781 / 0.618 / 0.712), far ahead of Gemma 3 1B alone (0.698 / 0.488 / 0.623), and ahead of soft tokens after the
+  stage on answers and new questions (0.742 / 0.505). One seed each.
 - **On v2 both joins learn the trained questions and mostly fail on held-out ones.** Only merged attention into Gemma 3
   1B is clearly ahead of its decoder there (0.350 against 0.297). The 4B encoder into Gemma 3 270M is 0.015 ahead (0.262
   against 0.247) and the others are below theirs. All are below the T5Gemma 2 pairs of the same sizes.
 - **Starting the map from a fit matters.** With merged attention the fitted start ends ahead of the learned one on both
   cells.
 
-Not yet run: merged attention on v1; the v2 decoder-only controls after the adaptation stage; soft tokens on v2 at the
-other sizes. Until the first two exist, the two joins are compared on v2 only and against a control that differs by the
-stage as well as the encoder.
+Not yet run: the v2 decoder-only controls after the adaptation stage; soft tokens on v2 at the other sizes; merged
+attention without the stage at any size but 1B into Gemma 3 1B. On v2 the two joins are still compared against a
+control that differs by the stage as well as the encoder.
 
 Records: soft tokens on v1, [270M encoder](experiments/2026-09-25-e5-soft-tokens-t5gemma2-270m-enc-gemma3-1b/README.md),
 [1B encoder](experiments/2026-09-26-e5-soft-tokens-t5gemma2-1b-enc-gemma3-1b/README.md), with the stage
@@ -168,8 +186,9 @@ Records: soft tokens on v1, [270M encoder](experiments/2026-09-25-e5-soft-tokens
 [into Gemma 3 270M](experiments/2026-09-28-e5-soft-tokens-pp-encoder-axis-gemma3-270m/README.md);
 [soft tokens on v2](experiments/2026-11-16-e5-soft-tokens-v2/README.md); merged attention,
 [pilot](experiments/2026-11-06-e5-merged-attention-pilot/README.md),
-[1B](experiments/2026-11-16-e5-merged-attention-1b/README.md) and
-[larger encoders](experiments/2026-11-16-e5-merged-attention-mm/README.md).
+[1B](experiments/2026-11-16-e5-merged-attention-1b/README.md),
+[larger encoders](experiments/2026-11-16-e5-merged-attention-mm/README.md) and
+[on v1](experiments/2026-12-08-e5-merged-attention-v1/README.md).
 
 ### Question 3: how much the decoder needs, and the cost
 

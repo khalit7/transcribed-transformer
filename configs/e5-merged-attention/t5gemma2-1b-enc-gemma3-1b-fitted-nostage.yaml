@@ -1,0 +1,33 @@
+# E5-merged-attention with the 1b encoder in front of Gemma 3 1B, without the adaptation stage: the same fine-tune as
+# t5gemma2-1b-enc-gemma3-1b-fitted.yaml, started from the released parts and the fitted stitch (the stage's own
+# starting point, configs/adapt/continuation-corpora-e5-merged-attention-fitted-t5gemma2-1b-enc-gemma3-1b.yaml)
+# instead of from the stage's export. The two differ in the stage only, as the soft-token runs of the same sizes do
+# (configs/e5-soft-tokens/t5gemma2-1b-enc-gemma3-1b.yaml and its -plusplus). Run on v1 only (scripts/queue_v1.sh,
+# experiments/2026-12-08-e5-merged-attention-v1/). DDP, SDPA (the merged mask).
+experiment: e5-merged-attention
+name: e5-merged-attention-fitted-nostage-t5gemma2-1b-enc-gemma3-1b
+seed: 0
+data:
+  variants: [labelled]
+  max_seq_len: 16384
+model:
+  base: google/gemma-3-1b-pt                 # the decoder, E1's
+  encoder_base: google/t5gemma-2-1b-1b   # the encoder donor
+  stitch: checkpoints/stitch/1b-to-gemma3-1b-layermean-v2.pt   # ridge fit onto Gemma 3's layer inputs averaged over layers (fit_stitch.py --target-layer-mean)
+  arch: merged
+  attn: sdpa
+  gradient_checkpointing: true
+optim:
+  lr: 1.0e-5
+  lr_mult: {stitch: 10}
+  warmup_steps: 50
+  weight_decay: 0.1
+  optimizer: adamw8bit
+epochs: 1
+batch_sequences: 32
+micro_tokens: 16384
+val_every: 200
+checkpoint_minutes: 30
+keep_checkpoints: 1
+wandb_project: tt-encdec
+tags: [merged-attention, stitch-fitted, google/gemma-3-1b-pt, enc-google/t5gemma-2-1b-1b, full-params]

@@ -2,8 +2,8 @@
 # T5Gemma 2 4b text encoder read by Gemma 3 270M through merged attention (src/train/merged.py), started from its
 # adaptation-stage export (configs/adapt/continuation-corpora-e5-merged-attention-fitted-t5gemma2-4b-enc-gemma3-270m.yaml),
 # under the 270M pilot's recipe (configs/e5-merged-attention/t5gemma2-270m-enc-gemma3-270m-fitted.yaml) with the 4b encoder.
-# Source for the v2 config (scripts/make_v2_configs.py merged-mm, configs/v2/); not run on its own. Pre-registered in
-# experiments/2026-11-16-e5-merged-attention-mm/. FSDP at 8k micro-batches, as the adaptation stage and the 4b-encoder arms here. SDPA (the merged mask).
+# Source for the v2 config (scripts/make_v2_configs.py merged-mm, configs/v2/). Run on v1 as it stands (scripts/queue_v1.sh,
+# experiments/2026-12-08-e5-merged-attention-v1/). The v2 run is pre-registered in experiments/2026-11-16-e5-merged-attention-mm/. FSDP at 8k micro-batches, as the adaptation stage and the 4b-encoder arms here. SDPA (the merged mask).
 experiment: e5-merged-attention
 name: e5-merged-attention-fitted-t5gemma2-4b-enc-gemma3-270m
 seed: 0
